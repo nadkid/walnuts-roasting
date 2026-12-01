@@ -1,7 +1,18 @@
-export function pendingShipments(shipments,S,h){
+export function pendingShipments(shipments,S,h,{embedded=false}={}){
  if(!shipments.length)return '';
  const {esc,date,btn,admin}=h;
- return `<section class="panel"><div class="panel-heading commitment-header status-yellow"><div><h2>Confirmed shipments needing a physical pick</h2><p>Record the coffee shipped, or reconcile stock used before the dashboard.</p></div></div>${shipments.map(f=>`<div class="list-row"><div><b>${esc(S.orders.find(o=>o.id===f.order_id)?.number)}</b><small>${date(f.at,true)} JST · ${esc(f.id)}</small></div><div class="actions">${btn('Record actual pick','fulfillment',{id:f.id})}${admin()?btn('Shipped from pre-dashboard stock','shipment-historical',{id:f.id},'small-btn'):''}</div></div>`).join('')}</section>`;
+ const heading=embedded?'<div class="order-pick-heading"><h3>Shipment stock pick</h3><p>Record the batches shipped to finish reconciling this order.</p></div>':'<div class="panel-heading commitment-header status-yellow"><div><h2>Confirmed shipments needing a physical pick</h2><p>Record the coffee shipped, or reconcile stock used before the dashboard.</p></div></div>';
+ return `<section class="${embedded?'order-stock-picks':'panel'}" aria-label="Shipment stock picks">${heading}${shipments.map((f,i)=>`<div class="list-row"><div><b>${embedded?(shipments.length>1?'Shipment '+(i+1)+' · ':'')+'Shipped '+date(f.at,true)+' JST':esc(S.orders.find(o=>o.id===f.order_id)?.number)}</b>${embedded?'':`<small>${date(f.at,true)} JST · ${esc(f.id)}</small>`}</div><div class="actions">${btn('Record actual pick','fulfillment',{id:f.id})}${admin()?btn('Shipped from pre-dashboard stock','shipment-historical',{id:f.id},'small-btn'):''}</div></div>`).join('')}</section>`;
+}
+
+export function orderShipmentPicks(order,S,h){
+ return pendingShipments((S.fulfillments||[]).filter(f=>f.order_id===order.id),S,h,{embedded:true});
+}
+
+export function missingPickStockNotice(items,S,h){
+ const missing=items.filter(item=>!S.stocks.some(s=>s.coffee_id===item.line.coffee_id&&s.package_id===item.line.package_id&&s.free_mg>0));
+ if(!missing.length)return '';
+ return h.notice(`<b>No matching packed stock for ${missing.map(i=>h.esc(i.line.title)).join(', ')}.</b><br>If the shipped bags are still recorded as bulk, record their packing in Roasted stock first. For coffee from before batch tracking, ${h.admin()?'use “Shipped from pre-dashboard stock” on this order and add a note':'ask an administrator to reconcile the shipment as pre-dashboard stock'}.`);
 }
 
 export function shipmentHistory(order,h){
