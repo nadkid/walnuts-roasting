@@ -4,7 +4,7 @@ from concurrent.futures import ThreadPoolExecutor
 from datetime import timedelta
 from server.db import migrate,connect,transaction,one,rows,settings,uid
 from server.domain import *
-from server.imports import roast_import,order_import,fulfillment_pick,csv_preview
+from server.imports import roast_import,order_import,fulfillment_pick,csv_preview,shopify_deadline
 from server.planner import plan
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent/'scripts'))
 from backup import backup
@@ -35,6 +35,42 @@ class Core(unittest.TestCase):
         o=self.order();o['createdAt']='2026-10-01T10:00:00+09:00';o['closedAt']='2026-11-20T01:00:00Z'
         self.runop(order_import,o);saved=one(self.db,"SELECT * FROM orders WHERE id='o'")
         self.assertEqual(saved['created_at'],'2026-10-01T01:00:00+00:00');self.assertIsNotNone(saved['closed_at']);self.assertEqual(saved['due_at'],'2026-11-25T03:00:00+00:00')
+    def test_shopify_deadline_uses_tokyo_weekdays_and_import_assigns_it_once(self):
+        cases=[
+            ('2026-11-15T15:00:00Z','2026-11-19'),
+            ('2026-11-17T10:00:00+09:00','2026-11-19'),
+            ('2026-11-18T14:59:59Z','2026-11-19'),
+            ('2026-11-18T15:00:00Z','2026-11-23'),
+            ('2026-11-20T06:00:00Z','2026-11-23'),
+            ('2026-11-20T15:00:00Z','2026-11-23'),
+            ('2026-11-22T14:59:59Z','2026-11-23'),
+            ('2026-12-31T22:00:00+09:00','2027-01-04'),
+        ]
+        for placed,due in cases:
+            with self.subTest(placed=placed):
+                self.assertEqual(shopify_deadline(placed),due+'T14:59:00+00:00')
+        order={'id':'new','name':'#new','updatedAt':'2026-11-20T03:00:00Z',
+            'createdAt':'2026-11-18T15:00:00Z','displayFinancialStatus':'PAID','lines':[]}
+        self.runop(order_import,order)
+        self.assertEqual(one(self.db,"SELECT due_at FROM orders WHERE id='new'")['due_at'],'2026-11-23T14:59:00+00:00')
+        override='2026-11-24T03:00:00+00:00'
+        self.db.execute("UPDATE orders SET due_at=? WHERE id='new'",(override,))
+        self.runop(order_import,{**order,'updatedAt':'2026-11-25T03:00:00Z'})
+        self.assertEqual(one(self.db,"SELECT due_at FROM orders WHERE id='new'")['due_at'],override)
+        missing={k:v for k,v in order.items() if k!='createdAt'}
+        self.runop(order_import,{**missing,'id':'unknown'})
+        self.assertIsNone(one(self.db,"SELECT due_at FROM orders WHERE id='unknown'")['due_at'])
+    def test_shopify_deadline_migration_backfills_only_open_undated_orders(self):
+        order=self.order()
+        self.db.execute("UPDATE orders SET created_at='2026-11-18T15:00:00+00:00',due_at=NULL WHERE id='o'")
+        self.runop(order_import,{**order,'id':'prior','createdAt':'2026-11-18T15:00:00Z','closedAt':'2026-11-20T00:00:00Z','lines':[]})
+        self.db.execute("UPDATE orders SET due_at=NULL WHERE id='prior'")
+        self.runop(order_import,{**order,'id':'kept','createdAt':'2026-11-18T15:00:00Z','lines':[]})
+        self.db.execute("UPDATE orders SET due_at='2026-11-24T03:00:00+00:00' WHERE id='kept'")
+        self.db.execute("DELETE FROM migrations WHERE name='016_shopify_deadlines.sql'")
+        migrate(self.path)
+        self.assertEqual(dict(self.db.execute("SELECT id,due_at FROM orders")),{
+            'o':'2026-11-23T14:59:00+00:00','prior':None,'kept':'2026-11-24T03:00:00+00:00'})
     def test_01_roast_actual_output_idempotent(self):
         r=self.roast_record();self.runop(roast_import,r);self.runop(roast_import,r);self.assertEqual(self.total(),850000);self.assertEqual(self.db.execute('SELECT COUNT(*) FROM batches').fetchone()[0],1)
     def test_02_03_04_ledger_conservation_sales_release(self):

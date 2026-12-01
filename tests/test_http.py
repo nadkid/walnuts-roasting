@@ -26,6 +26,42 @@ class HTTP(unittest.TestCase):
         except urllib.error.HTTPError as e:return e.code,json.load(e),e.headers
     def login(self,staff=False):
         status,result,headers=self.request('login',{'name':'staff' if staff else 'demo','password':'test-staff-password' if staff else 'walnuts-demo-only'});self.assertEqual(status,200);self.csrf=result['csrf'];return headers
+    def test_cafe_inventory_link_is_separate_from_dashboard_account(self):
+        self.assertEqual(self.request('coffee-inventory')[0], 401)
+        self.assertEqual(self.request('coffee-inventory/count', {'counts': []}, 'anonymous')[0], 401)
+        self.login(staff=True)
+        self.assertEqual(self.request('coffee-inventory-key', {})[0], 403)
+        self.setUp()
+        self.login()
+        status, created, _ = self.request('coffee-inventory-key', {})
+        self.assertEqual(status, 200)
+        self.setUp()
+        self.assertEqual(self.request('coffee-inventory/access', {'key': 'wrong'})[0], 401)
+        status, _, headers = self.request('coffee-inventory/access', created)
+        self.assertEqual(status, 200)
+        self.assertIn('Path=/api/coffee-inventory;', headers['Set-Cookie'])
+        self.assertIn('HttpOnly', headers['Set-Cookie'])
+        self.assertEqual(self.request('state')[0], 401)
+        status, snapshot, _ = self.request('coffee-inventory')
+        self.assertEqual(status, 200)
+        self.assertTrue(snapshot['coffees'])
+        self.assertNotIn('key', snapshot)
+        self.csrf = snapshot['csrf']
+        coffee = next(c for c in snapshot['coffees'] if c['cafe_mg'])
+        data = {'counts': [{'coffee_id': coffee['id'], 'grams': coffee['cafe_mg']/1000, 'revision': coffee['revision']}]}
+        self.assertEqual(self.request('coffee-inventory/count', data, 'count', csrf=False)[0], 403)
+        self.assertEqual(self.request('coffee-inventory/count', data, 'count', origin='https://attacker.example')[0], 403)
+        self.assertEqual(self.request('coffee-inventory/count', data, 'count')[0], 200)
+
+    def test_cafe_inventory_key_rotation_revokes_the_old_link(self):
+        self.login()
+        _, old, _ = self.request('coffee-inventory-key', {})
+        _, new, _ = self.request('coffee-inventory-key', {})
+        self.assertNotEqual(old['key'], new['key'])
+        self.setUp()
+        self.assertEqual(self.request('coffee-inventory/access', old)[0], 401)
+        self.assertEqual(self.request('coffee-inventory/access', new)[0], 200)
+
     def test_end_to_end_batch_pack_transfer_sale_count_reload(self):
         self.login(True)
         status,b,_=self.request('batch',{'coffee_id':'c2','green_g':'1000','output_g':'850','roasted_at':'2026-10-20T10:00:00+09:00','code':'HTTP-TEST'},'smoke-roast');self.assertEqual(status,200,b)

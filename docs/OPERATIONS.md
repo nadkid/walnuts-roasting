@@ -20,6 +20,8 @@ If a bean is roasted into multiple different profiles, do not give it an indiscr
 
 **Roasted stock:** empty physical balances are hidden by default, including bulk that has all been packed. Fully reserved coffee stays visible. Use Balances → Show empty too to find a depleted scope for recounting; history is never deleted. Count stock uses the current page filters.
 
+**Pack bags** takes a total weight in grams and a whole-bag package size. Select the roasts you want to use from the scrollable list. Each row shows available stock, resting status and the amount to use from that batch. Stock at another location appears in the list with its location. A mixed bag receives its own lot code with the source batches and weights and inherits the latest ready time and earliest freshness cutoff of its sources.
+
 **Add roasted stock:** use this for already-roasted coffee missed from inventory. Choose an existing batch (including depleted batches) or New / unrecorded batch, enter the additional bulk weight or whole bags and optional measured overfill, choose the physical location, and give a reason. This does not record production, deduct green beans, alter measured roast yields or complete a plan. Use the actual original roast date if known. For unknown dates, the coffee stays unavailable under rest policies until an administrator opens its batch details → Set roast date and records the reviewed date and reason. Existing quality holds remain in place. For a recount of stock already represented, use Count and enter the actual total instead of adding that total again.
 
 **Transfer:** choose a source batch/location/form and a destination. Filling a hopper or moving beans to café storage does not consume coffee. Give individual hoppers/containers their own location names if you will count them separately. Open packaged bags with “Open bags into bulk”; it transfers the actual contents, including recorded overfill, to the selected bulk scope.
@@ -40,9 +42,9 @@ If a bean is roasted into multiple different profiles, do not give it an indiscr
 
 Map every Shopify variant by its stable ID to a coffee/profile and net package definition. Mark merchandise non-coffee. Unspecified sample boxes/bundles remain unresolved and cannot silently disappear from the inbox.
 
-Set a local dispatch/pickup deadline. Paid, uncancelled, unfulfilled coffee is eligible by default; the administrator can change payment eligibility. A line can use several batches. Allocate stock in oldest-roast order, using **dispatch** readiness and freshness independently of café rest. Future orders check the actual deadline; overdue orders check the current time so coffee roasted after the missed deadline can still be allocated. The original deadline and overdue status are retained. Zero dispatch-rest days permits allocation from the roast timestamp, even while café readiness shows Resting. The server prevents over-reservation and reservation against a different coffee/package. Bulk may be reserved before packing. The planner counts only complete variant-sized bags per stock scope for online coverage; it conservatively leaves partial remnants available for café/other use. Transfer compatible scopes of the same batch together before packing if you want to use those remnants; do not silently mix different batches. Split-bag allocations are visibly flagged for review. A reserved amount stays on hand and reduces free stock only.
+Set a local dispatch/pickup deadline. Paid, uncancelled, unfulfilled coffee is eligible by default; the administrator can change payment eligibility. A line can use several batches. **Allocate** preselects eligible stock and shows the weight reserved from each batch. Change the checked batches or use **Auto-fill** to restore the suggestion. Allocate stock in oldest-roast order, using **dispatch** readiness and freshness independently of café rest. Future orders check the actual deadline; overdue orders check the current time so coffee roasted after the missed deadline can still be allocated. The original deadline and overdue status are retained. Zero dispatch-rest days permits allocation from the roast timestamp, even while café readiness shows Resting. The server prevents over-reservation and reservation against a different coffee/package. Bulk may be reserved before packing. The planner counts only complete variant-sized bags per stock scope for online coverage; it conservatively leaves partial remnants available for café/other use. Transfer compatible scopes of the same batch together before packing if you want to use those remnants; do not silently mix different batches. Split-bag allocations are visibly flagged for review. A reserved amount stays on hand and reduces free stock only.
 
-“Pack allocation” converts whole-bag bulk allocations to the variant’s package size and moves the same reservation to the packed scope. For explicit packing loss/overfill, release the allocation, pack with variance, then reallocate. Replace fractional bulk allocations when they cannot become whole bags independently; this release does not increase physical stock.
+**Pack allocations** previews how the order’s reserved bulk will become whole bags and moves the reservations to the packed stock. Compatible bulk fragments can make one mixed bag with its own lot code. For measured loss or overfill, release the allocation, record single-batch packing with the variance, then reallocate.
 
 Shopify order source fields remain read-only. Cancellations/reductions release only excess outstanding commitments, incompatible mappings release affected commitments, and partial fulfillment retains remaining demand. Previously reserved coffee for a now-confirmed shipment can be picked once the remaining-order commitments have been reconciled.
 
@@ -54,9 +56,17 @@ For shipments already sent using **pre-dashboard stock** with no batch history, 
 
 Open **Café stock** for physical stock by bean at the bar and retail wall, plus open replenishment requests. Today retains Coffee to roast and Bean overview. Stock usage, sales and counts remain available on the relocated cards.
 
+### Sunday closing count
+
+In **Settings → Access → Coffee Inventory**, create a staff link and share it with the café team. Open it once in the browser used for counts. From then on, staff can open **Coffee Inventory** below the dashboard sign-in form in that browser. If the browser loses access, reopen the staff link. Replacing the link ends access on previously set up browsers.
+
+At Sunday close, weigh the loose coffee behind the bar in grams. Enter **0** for an empty container and leave unweighed coffees blank. Use **Add a coffee** to find a roast held at the roastery. Save the count to deduct the difference from the oldest unreserved café bulk stock first.
+
+If a coffee still needs to be transferred, the form asks staff in English and Japanese to contact the manager. The manager should record the delivery in **Café stock**, then staff can refresh the form and submit the weight. When a weight exceeds the recorded café balance, staff should reweigh the coffee and ask the manager to review the balance.
+
 Use **New café request** to select the needed date and time in JST. Add bulk coffee in kg (for example 4 kg Espresso) or whole retail bags (for example 3 × 100 g). One request can contain both. Café brewing rest applies to bulk; retail rest applies to bags. Missing retail policies must be set in Settings first. Requests enter Orders and the roast work list immediately without changing stock. Café and customer requirements share Roastery supply once by deadline, while existing café/wall stock stays excluded. A future request can reserve coffee that will be ready by its needed date; a late request checks physical readiness now and remains overdue.
 
-Allocate Roastery stock through Orders as usual. Bulk requests do not require bag packing. Pack bag allocations into their requested package size at Roastery before delivery. Choose **Record delivery** from Café stock or Orders, select the actual ready Roastery batches and enter grams of bulk or whole bags. Add another batch when necessary. A partial delivery reduces only the remaining request. Confirmation moves bulk to Café and bags to Retail wall, preserving the batch, net weight and overfill; it does not consume or sell coffee, create a customer shipment or touch Shopify. The operation is atomic and repeated submits do not transfer twice. Other requests’ reservations stay protected.
+Use **Allocate stock** on a café request to preview the oldest eligible Roastery batches. **Allocate across requests** fills selected requests in deadline order. Ready reservations are prefilled at delivery. Bulk requests do not require bag packing. Pack bag allocations into their requested package size at Roastery before delivery. Choose **Record delivery** from Café stock or Orders, enter the actual grams or whole bags next to each ready Roastery batch. A partial delivery reduces only the remaining request. Confirmation moves bulk to Café and bags to Retail wall, preserving the batch, net weight and overfill; it does not consume or sell coffee, create a customer shipment or touch Shopify. The operation is atomic and repeated submits do not transfer twice. Other requests’ reservations stay protected.
 
 **Edit request** retains delivered quantities and requires allocations to be released before changing a reserved line’s coffee, form or quantity. The total requested amount cannot fall below delivery. **Cancel this request** requires a reason and releases remaining allocations; delivered coffee stays on hand. Completed/cancelled requests remain in Request history and Orders. Café records and transfer history are included in the administrator export. Standing forecasts and wall targets in Roast plan remain independent; they are not automatically converted or removed by new requests.
 
@@ -163,15 +173,17 @@ explicit composition model and must remain unresolved.
 Before enabling deductions, establish actual packaged wall balances using the
 existing batch opening/count, pack and transfer actions. Under **Configure shop &
 start date**, choose the cutover after the last manually covered sale and enable
-automatic oldest-batch deductions. Staff should sell oldest eligible wall coffee
+automatic oldest-batch deductions. Staff should sell the oldest available wall coffee
 first. The first configured shop is in preview mode until this setup is done.
 
-Each receipt deducts whole bags only from compatible, ready, unreserved wall
-stock, preserving batch provenance and measured overfill. Other locations/bulk
-are never guessed as substitutes. Pending receipts are atomic: no partial stock
-is deducted while another line remains unresolved. Review the receipt’s reason,
-fix mapping or physical stock, then **Retry pending deductions**. A receipt dated
-before a wall count needs manual reconciliation. **Already covered by a count**
+Each Square receipt uses compatible, unreserved whole bags recorded on the wall
+at the time of sale. Square treats shelf placement as the retail readiness
+decision, including bags with an unknown roast date. Quality holds and archived
+batches still require review. Each deduction preserves the batch and its measured
+overfill. The dashboard deducts the entire receipt together after every line is
+resolved. Review the receipt’s reason before using **Retry pending deductions**.
+Receipts dating from before a stock addition or physical count may require
+manual reconciliation. **Already covered by a count**
 is available only for unposted receipts and requires a reason/reference. It
 acknowledges a sale already counted/logged without making another stock movement.
 Refunds/returns do not add physical stock. A posted receipt changed in Square

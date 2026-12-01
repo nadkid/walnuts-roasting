@@ -25,17 +25,18 @@ def pending_roasts(db):
     for item in rows(db,"SELECT i.* FROM imports i WHERE i.source='roastworld' AND NOT EXISTS(SELECT 1 FROM batches b WHERE b.external_id=i.external_id)"):
         r=json.loads(item['payload']);at=source_date(r)
         if start and at and dt(at)<dt(start):continue
-        bean_id=str(r.get('beanId') or '').strip();coffee_id,routing_error=blends.route(db,r);mapping={'coffee_id':coffee_id} if coffee_id else None
+        bean_id=str(r.get('beanId') or '').strip();blend_id=str(r.get('blendId') or '').strip()
+        coffee_id,routing_error=blends.route(db,r)
         green=source_weight(r,'weightGreen');output=source_weight(r,'weightRoasted');missing=[]
-        if not mapping:missing.append(routing_error if routing_error and 'More than one' in routing_error else 'Bean assignment missing' if not bean_id else 'Bean mapping missing')
+        if routing_error:missing.append(routing_error)
         if not at or dt(at)>dt(now(db)):missing.append('Confirm past roast date')
         if not green or not output or output>=green:missing.append('Confirm green input and roasted output')
-        if mapping and at and green and output and output<green and dt(at)<=dt(now(db)):
+        if coffee_id and at and green and output and output<green and dt(at)<=dt(now(db)):
             try:blends.charge(db,coffee_id,at,green,check_stock=bool(cfg['cutover_at'] and dt(at)>=dt(cfg['cutover_at'])))
             except ValueError as e:missing.append(str(e))
         # The source can be awaiting its first retry even if its mapping was just added.
         if not missing:missing.append('Ready to complete import')
-        result.append({'external_id':item['external_id'],'source_version':version(r),'bean_id':bean_id,'coffee_id':mapping['coffee_id'] if mapping else None,'roasted_at':at,'green_mg':green,'output_mg':output,'missing':missing,'history_only':not cfg['cutover_at'] or bool(at and dt(at)<dt(cfg['cutover_at']))})
+        result.append({'external_id':item['external_id'],'source_version':version(r),'bean_id':bean_id,'blend_id':blend_id,'coffee_id':coffee_id,'roasted_at':at,'green_mg':green,'output_mg':output,'missing':missing,'history_only':not cfg['cutover_at'] or bool(at and dt(at)<dt(cfg['cutover_at']))})
     return sorted(result,key=lambda r:(r['roasted_at'] is not None,r['roasted_at'] or '',r['external_id']),reverse=True)
 
 

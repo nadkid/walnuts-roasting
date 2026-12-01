@@ -147,6 +147,7 @@ class Profit(unittest.TestCase):
         self.assertEqual(profit.allocate(100,{'a':0}),{'a':None})
         self.assertEqual(profit.allocate(0,{'a':0}),{'a':0})
     def test_square_net_price_after_tax_discount_and_returns_without_restock(self):
+        self.db.execute("UPDATE settings SET value=? WHERE key='demo_clock'",(json.dumps('2026-11-10T00:00:00Z'),))
         b=self.bean();self.purchase(b);batch=self.c.batch(green=1000,output=800);self.c.move(stock_id(self.db,batch,'roastery'),'pack',package_id='p',units='2',location_id='wall')
         products.seed_shopify(self.db);product=one(self.db,'SELECT id FROM sale_products')['id'];products.upsert(self.db,'square',{'id':'sq','name':'Coffee','variation':'100g'})
         self.op(products.approve,{'source':'square','external_id':'sq','version':1,'kind':'coffee','product_id':product})

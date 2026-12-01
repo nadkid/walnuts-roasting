@@ -1,7 +1,7 @@
 import unittest,json,os
 from unittest.mock import patch
 from server.db import rows,one,transaction,settings
-from server.domain import stock_id,dt,movement
+from server.domain import add_roasted_stock,stock_id,dt,movement
 from server import products,square
 from server.adapters import Scheduler,SyncError,Shopify
 import test_core
@@ -21,12 +21,15 @@ class SquareSales(unittest.TestCase):
     def map(self,id,kind='coffee'):
         v=one(self.db,"SELECT * FROM sale_catalog WHERE source='square' AND external_id=?",(id,))
         self.c.runop(products.approve,{'source':'square','external_id':id,'version':v['version'],'kind':kind,'product_id':self.pid},'Tester','map:'+id+':'+str(v['version']))
+    def clock(self,at):
+        self.db.execute("UPDATE settings SET value=? WHERE key='demo_clock'",(json.dumps(at),))
     def wall(self,day=5,units=4,overfill=0):
         b=self.c.batch(roasted=f'2026-11-{day:02}T00:00:00Z');s=stock_id(self.db,b,'roastery')
         self.c.move(s,'pack',units=str(units),package_id='p',location_id='wall',overfill_g=overfill,reason='Fixture pack')
         return stock_id(self.db,b,'wall','p')
     def order(self,id='sale',qty='2',version=1,**extra):
-        return {'id':id,'location_id':'shop','version':version,'state':'COMPLETED','created_at':'2026-11-10T00:00:00Z','updated_at':'2026-11-10T00:00:00Z','closed_at':'2026-11-10T00:00:00Z','line_items':[{'uid':'line','catalog_object_id':'sq-100','name':'Test coffee','quantity':qty,'total_money':{'amount':3000,'currency':'JPY'}}],**extra}
+        at='2026-11-20T03:00:00Z'
+        return {'id':id,'location_id':'shop','version':version,'state':'COMPLETED','created_at':at,'updated_at':at,'closed_at':at,'line_items':[{'uid':'line','catalog_object_id':'sq-100','name':'Test coffee','quantity':qty,'total_money':{'amount':3000,'currency':'JPY'}}],**extra}
     def ingest(self,r):
         with transaction(self.db):square.import_order(self.db,r);square.retry_sales(self.db)
     def wall_mg(self):return self.db.execute("SELECT COALESCE(SUM(quantity_mg),0) FROM stocks WHERE location_id='wall'").fetchone()[0]
@@ -48,21 +51,62 @@ class SquareSales(unittest.TestCase):
         self.ingest(r);self.assertEqual(self.wall_mg(),400000);self.map('unknown','noncoffee')
         with transaction(self.db):square.retry_sales(self.db)
         self.assertEqual(self.wall_mg(),200000)
-    def test_reservations_quality_holds_and_immature_stock_are_protected(self):
+    def test_reservations_quality_holds_and_archived_stock_are_protected(self):
         old=self.wall(5);new=self.wall(6);self.c.order()
         # Legacy floor allocations still protect stock until explicitly reviewed.
         self.db.execute("INSERT INTO reservations VALUES ('legacy-floor',?,'l',NULL,300000,'dispatch','2026-11-25T03:00:00Z','2026-11-20T03:00:00Z')",(old,))
         self.ingest(self.order());self.assertEqual(one(self.db,'SELECT quantity_mg FROM stocks WHERE id=?',(old,))['quantity_mg'],300000)
         self.db.execute('UPDATE batches SET held=1 WHERE id=(SELECT batch_id FROM stocks WHERE id=?)',(new,));self.ingest(self.order('sale2',qty='3'));self.assertEqual(self.status('sale2'),'pending')
-        self.wall(19);self.ingest(self.order('immature',qty='5'));self.assertEqual(self.status('immature'),'pending')
+        archived=self.wall(19)
+        self.db.execute('UPDATE batches SET archived=1 WHERE id=(SELECT batch_id FROM stocks WHERE id=?)',(archived,))
+        wall_before=self.wall_mg()
+        self.ingest(self.order('archived',qty='1'))
+        self.assertEqual(self.status('archived'),'pending')
+        self.assertEqual(self.wall_mg(),wall_before)
+    def test_wall_stock_deducts_even_before_retail_rest_or_after_freshness(self):
+        for day,expired in ((5,True),(19,False)):
+            with self.subTest(expired=expired):
+                sid=self.wall(day,units=1)
+                if expired:
+                    self.db.execute("UPDATE batches SET policy=json_set(policy,'$.fresh_days',7) WHERE id=(SELECT batch_id FROM stocks WHERE id=?)",(sid,))
+                sale='wall-'+str(day)
+                self.ingest(self.order(sale,qty='1'))
+                self.assertEqual(self.status(sale),'posted')
+    def test_undated_wall_bag_posts_once_and_is_protected_from_an_earlier_receipt(self):
+        self.c.runop(add_roasted_stock,{'coffee_id':'c','location_id':'wall','package_id':'p','units':'1',
+            'reason':'Record undated bag on the wall'},'Tester','undated-wall')
+        earlier=self.order('older',qty='1',closed_at='2026-11-20T02:59:59Z')
+        receipt=self.order(qty='1')
+        self.ingest(earlier)
+        self.assertEqual(self.status('older'),'pending')
+        self.assertIn('recorded after this receipt',one(self.db,"SELECT detail FROM square_sales WHERE id='older'")['detail'])
+        self.assertEqual(self.wall_mg(),100000)
+        self.ingest(receipt)
+        self.ingest(receipt)
+        self.assertEqual(self.status(),'posted')
+        self.assertEqual(self.status('older'),'pending')
+        self.assertEqual(self.wall_mg(),0)
+        self.assertEqual(len(rows(self.db,'SELECT * FROM square_sale_picks')),1)
+    def test_delayed_receipt_cannot_use_new_bags_in_the_same_batch(self):
+        sid=self.wall(units=1)
+        self.clock('2026-11-20T03:01:00Z')
+        batch=one(self.db,'SELECT batch_id FROM stocks WHERE id=?',(sid,))['batch_id']
+        self.c.move(stock_id(self.db,batch,'roastery'),'pack',units='2',package_id='p',location_id='wall')
+        self.ingest(self.order(qty='2'))
+        self.assertEqual(self.status(),'pending')
+        self.assertEqual(self.wall_mg(),300000)
+        self.ingest(self.order('older-one-bag',qty='1'))
+        self.assertEqual(self.status('older-one-bag'),'posted')
+        self.assertEqual(self.wall_mg(),200000)
     def test_insufficient_stock_multiple_lines_has_no_partial_deduction(self):
         self.wall();r=self.order(qty='3');r['line_items'].append({**r['line_items'][0],'uid':'second','quantity':'3'});self.ingest(r)
         self.assertEqual(self.wall_mg(),400000);self.assertEqual(self.status(),'pending');self.assertEqual(len(rows(self.db,'SELECT * FROM square_sale_picks')),0)
     def test_preview_and_cutover_do_not_deduct(self):
         self.wall();self.op(square.configure,{'location_id':'shop','start_at':'2026-11-01T00:00:00Z','enabled':False});self.ingest(self.order());self.assertEqual(self.status(),'preview');self.assertEqual(self.wall_mg(),400000)
-        self.op(square.configure,{'location_id':'shop','start_at':'2026-11-11T00:00:00Z','enabled':True});self.ingest(self.order());self.assertEqual(self.status(),'before_start');self.assertEqual(self.wall_mg(),400000)
+        self.op(square.configure,{'location_id':'shop','start_at':'2026-11-21T00:00:00Z','enabled':True});self.ingest(self.order());self.assertEqual(self.status(),'before_start');self.assertEqual(self.wall_mg(),400000)
     def test_late_receipt_before_wall_count_needs_reconciliation(self):
-        s=self.wall();v=one(self.db,'SELECT version FROM stocks WHERE id=?',(s,))['version'];self.c.move(s,'count',count_g=300,version=v,reason='Count after sale')
+        s=self.wall();self.clock('2026-11-20T03:01:00Z')
+        v=one(self.db,'SELECT version FROM stocks WHERE id=?',(s,))['version'];self.c.move(s,'count',count_g=300,version=v,reason='Count after sale')
         self.ingest(self.order());self.assertEqual(self.status(),'pending');self.assertEqual(self.wall_mg(),300000)
         self.op(square.acknowledge,{'id':'sale','reason':'Included in measured wall count'})
         self.ingest(self.order(version=2));self.assertEqual(self.status(),'acknowledged');self.assertEqual(self.wall_mg(),300000)
@@ -102,12 +146,12 @@ class SquareSales(unittest.TestCase):
         self.ingest(r);self.ingest(r)
         self.assertEqual(self.status(),'posted');self.assertEqual(self.wall_mg(),300000)
     def test_completed_in_store_sale_respects_start_and_does_not_backfill_earlier_sales(self):
-        self.wall();self.op(square.configure,{'location_id':'shop','start_at':'2026-11-11T00:00:00Z','enabled':True})
+        self.wall();self.op(square.configure,{'location_id':'shop','start_at':'2026-11-21T00:00:00Z','enabled':True})
         r=self.order(qty='1',fulfillments=[{'type':'IN_STORE','state':'COMPLETED'}])
         self.ingest(r)
-        self.ingest(self.order('earlier',qty='1',closed_at='2026-11-09T23:59:59Z',fulfillments=[{'type':'IN_STORE','state':'COMPLETED'}]))
+        self.ingest(self.order('earlier',qty='1',closed_at='2026-11-20T02:59:59Z',fulfillments=[{'type':'IN_STORE','state':'COMPLETED'}]))
         self.assertEqual(self.status(),'before_start');self.assertEqual(self.wall_mg(),400000)
-        self.op(square.configure,{'location_id':'shop','start_at':'2026-11-10T00:00:00Z','enabled':True})
+        self.op(square.configure,{'location_id':'shop','start_at':'2026-11-20T03:00:00Z','enabled':True})
         self.ingest(r)
         self.assertEqual(self.status(),'posted');self.assertEqual(self.status('earlier'),'before_start');self.assertEqual(self.wall_mg(),300000)
     def test_completed_in_store_return_is_not_automatically_deducted(self):
@@ -170,7 +214,7 @@ class BagSizes(unittest.TestCase):
                         product=products.product(db,'c',pid);vid='square'+pid;products.upsert(db,'square',{'id':vid,'name':'Test coffee','variation':str(size)+'g'})
                         v=one(db,"SELECT * FROM sale_catalog WHERE source='square' AND external_id=?",(vid,))
                         products.approve(db,{'source':'square','external_id':vid,'version':v['version'],'kind':'coffee','product_id':product},'Tester','map'+pid)
-                        square.import_order(db,{'id':pid,'location_id':'shop','version':1,'state':'COMPLETED','closed_at':'2026-11-10T00:00:00Z','updated_at':'2026-11-10T00:00:00Z','line_items':[{'uid':'line','catalog_object_id':vid,'name':'Test','quantity':'2'}]});square.retry_sales(db)
+                        square.import_order(db,{'id':pid,'location_id':'shop','version':1,'state':'COMPLETED','closed_at':'2026-11-20T03:00:00Z','updated_at':'2026-11-20T03:00:00Z','line_items':[{'uid':'line','catalog_object_id':vid,'name':'Test','quantity':'2'}]});square.retry_sales(db)
                     pick=one(db,'SELECT quantity_mg FROM square_sale_picks WHERE sale_id=?',(pid,));self.assertEqual(pick['quantity_mg'],2*size*1000)
         finally:case.tearDown()
 

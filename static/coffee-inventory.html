@@ -1,0 +1,43 @@
+<!doctype html>
+<html lang="en">
+<head>
+ <meta charset="utf-8">
+ <meta name="viewport" content="width=device-width,initial-scale=1">
+ <meta name="theme-color" content="#334c3d">
+ <title>Coffee Inventory · Walnuts</title>
+ <link rel="stylesheet" href="/style.css">
+</head>
+<body class="inventory-page">
+ <main class="inventory-shell">
+  <a class="inventory-brand" href="/" aria-label="Walnuts Roastery sign-in">
+   <img class="brand-logo" src="/assets/walnuts-wordmark.svg" alt="Walnuts" width="1000" height="150">
+  </a>
+  <section class="inventory-card" aria-labelledby="inventory-title">
+   <h1 id="inventory-title">Coffee Inventory</h1>
+   <p class="inventory-jp" lang="ja">コーヒー在庫の確認</p>
+   <p id="inventory-loading" role="status">Opening Coffee Inventory…</p>
+   <div id="inventory-access" hidden>
+    <p>Open the Coffee Inventory link from your manager to set up this device.</p>
+    <p lang="ja">店長から共有された在庫入力用のリンクを、この端末で開いてください。</p>
+   </div>
+   <form id="inventory-count" hidden>
+    <p>For the Sunday closing count, weigh the loose coffee behind the bar in grams. Enter 0 if it’s empty. Leave unweighed coffees blank.</p>
+    <p lang="ja">日曜の閉店時に、バーカウンター内のコーヒー豆をグラムで量ってください。在庫がなければ「0」、量っていない豆は空欄のままで大丈夫です。</p>
+    <div class="inventory-add">
+     <label class="field">Add a coffee / コーヒーを追加
+      <select id="inventory-coffee"></select>
+     </label>
+     <button id="inventory-add-coffee" type="button" class="secondary">Add coffee</button>
+    </div>
+    <div id="inventory-rows"></div>
+    <div class="inventory-actions">
+     <button id="inventory-refresh" type="button" class="secondary">Refresh stock</button>
+     <button id="inventory-save" type="submit" class="primary">Save café count</button>
+    </div>
+   </form>
+   <div id="inventory-message" class="inventory-message" role="status" aria-live="polite"></div>
+  </section>
+ </main>
+ <script type="module" src="/coffee-inventory.js"></script>
+</body>
+</html>

@@ -1,9 +1,9 @@
 """Source records never rewrite posted inventory. Imports run inside transactions."""
 import json, csv, io
-from datetime import datetime, timezone
+from datetime import datetime, time, timedelta, timezone
 from .db import uid, one, rows, settings
 from . import blends
-from .domain import stamp, now, dt, weight, positive, create_batch, issue, audit, stock, delta, begin_move, eligibility
+from .domain import JST, stamp, now, dt, weight, positive, create_batch, issue, audit, stock, delta, begin_move, eligibility
 
 def roast_import(db,r,actor='Roast.World'):
     external=str(r.get('uid','')).strip()
@@ -19,7 +19,7 @@ def roast_import(db,r,actor='Roast.World'):
     db.execute('INSERT INTO imports VALUES (?,?,?,?) ON CONFLICT(source,external_id) DO UPDATE SET payload=excluded.payload,updated_at=excluded.updated_at',('roastworld',external,json.dumps(r),now(db)))
     if existing:
         old=json.loads(existing['source_json'] or '{}')
-        changed=any(old.get(k)!=r.get(k) for k in ('weightGreen','weightRoasted','dateTime','beanId','roastName','tags'))
+        changed=any(old.get(k)!=r.get(k) for k in ('weightGreen','weightRoasted','dateTime','beanId','blendId','roastName','tags'))
         if changed: issue(db,'roastworld',external,'source_edit','Source weights, date or coffee changed. Review the source snapshot; posted inventory and batch policy were preserved.')
         db.execute('UPDATE batches SET source_json=?,source_updated=? WHERE id=?',(json.dumps(r),str(r.get('updatedAt','')),existing['id']))
         return {'batch_id':existing['id'],'duplicate':True}
@@ -58,13 +58,27 @@ def release_excess(db,line_id,limit,actor):
             if keep: db.execute('UPDATE reservations SET quantity_mg=? WHERE id=?',(keep,r['id']))
             else: db.execute('DELETE FROM reservations WHERE id=?',(r['id'],))
 
+def shopify_deadline(created_at):
+    day=dt(created_at).astimezone(JST).date()
+    weekday=day.weekday()
+    days_until_dispatch=3-weekday if weekday<3 else 7-weekday
+    return stamp(datetime.combine(day+timedelta(days=days_until_dispatch),time(23,59),JST))
+
 def order_import(db,o,actor='Shopify'):
     id=o['id']; updated=stamp(o['updatedAt'])
     existing=db.execute('SELECT * FROM orders WHERE id=?',(id,)).fetchone()
     if existing and dt(existing['updated_at'])>dt(updated): return {'stale':True}
     cancelled=bool(o.get('cancelledAt'));payment=o.get('displayFinancialStatus','UNKNOWN')
-    db.execute('INSERT INTO orders(id,number,payment,cancelled,fulfillment,updated_at,source,delivery) VALUES (?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET number=excluded.number,payment=excluded.payment,cancelled=excluded.cancelled,fulfillment=excluded.fulfillment,updated_at=excluded.updated_at,delivery=excluded.delivery',(id,o['name'],payment,int(cancelled),o.get('displayFulfillmentStatus',''),updated,'shopify',o.get('deliveryMethod','Not supplied — confirm dispatch / pickup')))
-    db.execute('UPDATE orders SET created_at=COALESCE(?,created_at),closed_at=? WHERE id=?',(stamp(o['createdAt']) if o.get('createdAt') else None,stamp(o['closedAt']) if o.get('closedAt') else None,id))
+    created=stamp(o['createdAt']) if o.get('createdAt') else existing['created_at'] if existing else None
+    closed=stamp(o['closedAt']) if o.get('closedAt') else None
+    due=shopify_deadline(created) if created and not (existing and existing['due_at']) else None
+    db.execute('''INSERT INTO orders(id,number,payment,cancelled,fulfillment,updated_at,source,delivery,created_at,closed_at,due_at)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+        number=excluded.number,payment=excluded.payment,cancelled=excluded.cancelled,fulfillment=excluded.fulfillment,
+        updated_at=excluded.updated_at,delivery=excluded.delivery,created_at=excluded.created_at,closed_at=excluded.closed_at,
+        due_at=COALESCE(orders.due_at,excluded.due_at)''',
+        (id,o['name'],payment,int(cancelled),o.get('displayFulfillmentStatus',''),updated,'shopify',
+         o.get('deliveryMethod','Not supplied — confirm dispatch / pickup'),created,closed,due))
     seen=[]
     for l in o['lines']:
         lid=l['id'];seen.append(lid);variant=l.get('variant',{});vid=variant.get('id') if variant else None;vid=vid or 'unmapped:'+lid

@@ -3,7 +3,7 @@ import json,os,hashlib,urllib.parse
 from datetime import timedelta
 from decimal import Decimal,InvalidOperation
 from .db import rows,one,settings,transaction
-from .domain import stamp,dt,now,issue,audit,stock,eligibility,delta,begin_move
+from .domain import stamp,dt,now,issue,audit,stock,delta,begin_move
 from . import products
 from .adapters import request_json,SyncError
 
@@ -133,21 +133,36 @@ def post_sale(db,id):
         if not q.is_finite() or q<=0 or q!=q.to_integral_value() or q>100000 or l.get('quantity_unit'):return pending(db,id,'Only whole bags can be deducted automatically.')
         if any(products.detected_weight(m.get('name','')) not in (None,p['weight_mg']) for m in l['modifiers']):return pending(db,id,'A modifier changes the bag weight. Review this receipt.')
         required=int(q)*p['weight_mg']
-        candidates=rows(db,"SELECT s.id FROM stocks s JOIN batches b ON b.id=s.batch_id WHERE s.location_id='wall' AND b.coffee_id=? AND s.package_id=? ORDER BY b.roasted_at,b.code,s.id",(p['coffee_id'],p['package_id']))
+        candidates=rows(db,"""SELECT s.id,COALESCE((
+            SELECT SUM(e.delta_mg) FROM entries e JOIN movements m ON m.id=e.movement_id
+            WHERE e.stock_id=s.id AND e.delta_mg>0 AND julianday(m.at)>julianday(?)
+        ),0) AS added_after_sale_mg
+        FROM stocks s JOIN batches b ON b.id=s.batch_id
+        WHERE s.location_id='wall' AND b.coffee_id=? AND s.package_id=?
+        ORDER BY b.roasted_at IS NULL,b.roasted_at,b.code,s.id""",(o['completed_at'],p['coffee_id'],p['package_id']))
         for item in candidates:
             counted=db.execute("SELECT 1 FROM entries e JOIN movements m ON m.id=e.movement_id WHERE e.stock_id=? AND m.kind IN ('count','opening') AND m.at>=? LIMIT 1",(item['id'],o['completed_at'])).fetchone()
             if counted:return pending(db,id,'Receipt predates a retail-wall physical count. Confirm whether that count already includes this sale.')
+        later_stock=False
         for item in candidates:
             s=stock(db,item['id'])
-            if not eligibility(s,'retail',o['completed_at'])[0]:continue
-            free=available.get(s['id'],s['quantity_mg']-s['reserved_mg']);take=min(required,free//p['weight_mg']*p['weight_mg'])
+            if s['held'] or s['archived']:continue
+            # The shelf is the retail readiness decision. Leave later additions
+            # for later receipts, assuming the oldest stock left first.
+            on_hand_free=s['quantity_mg']-s['reserved_mg']
+            prior_stock=max(0,s['quantity_mg']-item['added_after_sale_mg'])
+            free=available.get(s['id'],min(on_hand_free,prior_stock))
+            later_stock=later_stock or prior_stock<on_hand_free
+            take=min(required,free//p['weight_mg']*p['weight_mg'])
             if take:picks.append((lid,s['id'],take));available[s['id']]=free-take;required-=take
             if not required:break
-        if required:return pending(db,id,'Insufficient eligible, unreserved packaged retail-wall stock. Pack/transfer or reconcile stock, then retry.')
+        if required:
+            if later_stock:return pending(db,id,'Matching retail-wall stock was recorded after this receipt. Reconcile the sale against the stock on the wall when it sold.')
+            return pending(db,id,'Insufficient unreserved packaged retail-wall stock. Check the bag size, wall balance and batch holds.')
     if not picks:
         db.execute("UPDATE square_sales SET status='noncoffee',detail='All lines classified as non-coffee' WHERE id=?",(id,));db.execute("UPDATE issues SET resolved=1 WHERE source='square' AND external_id=? AND kind='sale_review'",(id,));return
     # All lines and all stock validated before any ledger entry: one receipt is atomic.
-    m,repeat=begin_move(db,'square_sale','Square',{'order_id':id,'reason':'Square retail sale · oldest eligible wall batch first'},'square-sale:'+hashlib.sha256(id.encode()).hexdigest())
+    m,repeat=begin_move(db,'square_sale','Square',{'order_id':id,'reason':'Square retail sale · oldest available wall batch first'},'square-sale:'+hashlib.sha256(id.encode()).hexdigest())
     if repeat:raise ValueError('Square movement exists without its receipt marker; review database integrity.')
     for lid,sid,q in picks:
         extra=-delta(db,m,sid,-q)

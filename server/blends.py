@@ -30,12 +30,20 @@ def labels(value):
 
 
 def route(db,record):
+    blend_id=str(record.get('blendId') or '').strip()
+    if blend_id:
+        binding=db.execute('SELECT coffee_id FROM blend_profiles WHERE source_blend_id=?',(blend_id,)).fetchone()
+        if binding:return binding['coffee_id'],None
     values=set(labels(record.get('tags'))+labels(record.get('roastName')))
-    matched=[dict(p) for p in db.execute('SELECT * FROM blend_profiles') if p['source_tag'].strip().casefold() in values]
+    matched=[p for p in db.execute('SELECT * FROM blend_profiles')
+             if p['source_tag'].strip().casefold() in values and (not blend_id or not p['source_blend_id'])]
     if len(matched)>1:return None,'More than one blend tag matched. Choose the coffee and recipe for this roast.'
     if matched:return matched[0]['coffee_id'],None
-    mapping=db.execute('SELECT coffee_id FROM bean_mappings WHERE external_id=?',(str(record.get('beanId') or ''),)).fetchone()
-    return (mapping['coffee_id'],None) if mapping else (None,'Bean assignment / mapping missing')
+    if blend_id:return None,'Roast.World blend ID is not mapped. Connect it in the blend’s import settings.'
+    bean_id=str(record.get('beanId') or '').strip()
+    if not bean_id:return None,'Bean assignment missing'
+    mapping=db.execute('SELECT coffee_id FROM bean_mappings WHERE external_id=?',(bean_id,)).fetchone()
+    return (mapping['coffee_id'],None) if mapping else (None,'Bean mapping missing')
 
 
 def charge(db,coffee,at,total,override=None,check_stock=True):
@@ -75,9 +83,15 @@ def save_profile(db,d,actor,key):
     if not tag or len(tag)>80:raise ValueError('Enter a source tag, up to 80 characters.')
     old=profile(db,coffee['id'])
     if int(d.get('version',0))!=(old['version'] if old else 0):raise ValueError('Blend setup changed. Refresh before editing.')
+    blend_id=str(d.get('source_blend_id',old['source_blend_id'] if old else None) or '').strip() or None
+    if blend_id and len(blend_id)>120:raise ValueError('Enter a Roast.World blend ID, up to 120 characters.')
+    if blend_id and db.execute('SELECT 1 FROM blend_profiles WHERE source_blend_id=? AND coffee_id!=?',(blend_id,coffee['id'])).fetchone():
+        raise ValueError('That Roast.World blend ID already belongs to another coffee.')
     conflict=db.execute('SELECT coffee_id FROM blend_profiles WHERE source_tag=? COLLATE NOCASE',(tag,)).fetchone()
     if conflict and conflict['coffee_id']!=coffee['id']:raise ValueError('That tag already belongs to another blend.')
-    db.execute('INSERT INTO blend_profiles VALUES (?,?,1) ON CONFLICT(coffee_id) DO UPDATE SET source_tag=excluded.source_tag,version=blend_profiles.version+1',(coffee['id'],tag))
+    db.execute('''INSERT INTO blend_profiles(coffee_id,source_tag,source_blend_id) VALUES (?,?,?)
+        ON CONFLICT(coffee_id) DO UPDATE SET source_tag=excluded.source_tag,
+        source_blend_id=excluded.source_blend_id,version=blend_profiles.version+1''',(coffee['id'],tag,blend_id))
     audit(db,actor,'blend_profile',d);return {'coffee_id':coffee['id']}
 
 

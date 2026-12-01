@@ -170,10 +170,26 @@ def estimate_context(db):
     for e in rows(db,"SELECT e.*,g.currency FROM green_events e JOIN green_beans g ON g.id=e.bean_id WHERE e.kind='purchase' AND e.total_minor IS NOT NULL AND e.delta_mg>0 AND NOT EXISTS(SELECT 1 FROM green_events r WHERE r.reversal_of=e.id) ORDER BY e.effective_at,e.id"):
         if dt(e['effective_at'])<=dt(now(db)):bean_prices[e['bean_id']]={'currency':e['currency'],'rate':Decimal(e['total_minor'])/e['delta_mg']}
     from . import blends
-    return {'bean_prices':bean_prices,'blend_profiles':{p['coffee_id'] for p in rows(db,'SELECT * FROM blend_profiles')},'batch_blends':blends.batch_snapshot(db),'recipes':[r for r in blends.snapshot(db)['recipes'] if not r['cancelled']],'prices':prices,'batches':{b['id']:b for b in rows(db,'SELECT * FROM batches')},'coffees':{c['id']:c for c in rows(db,'SELECT * FROM coffees')}}
+    mixed_sources={}
+    for source in rows(db,'SELECT * FROM packed_lot_sources'):
+        mixed_sources.setdefault(source['lot_id'],{})[source['source_batch_id']]=source['quantity_mg']
+    return {'bean_prices':bean_prices,'blend_profiles':{p['coffee_id'] for p in rows(db,'SELECT * FROM blend_profiles')},'batch_blends':blends.batch_snapshot(db),'recipes':[r for r in blends.snapshot(db)['recipes'] if not r['cancelled']],'prices':prices,'batches':{b['id']:b for b in rows(db,'SELECT * FROM batches')},'coffees':{c['id']:c for c in rows(db,'SELECT * FROM coffees')},'mixed_sources':mixed_sources}
 
 
 def sale_cost(picks, costs, currency, expected, coffee_id, at, context):
+    sources=context.get('mixed_sources',{})
+    if any(p['batch_id'] in sources for p in picks):
+        expanded=[]
+        for p in picks:
+            origin=sources.get(p['batch_id'])
+            if not origin:
+                expanded.append(p)
+                continue
+            nominal=allocate(p['quantity_mg'],origin)
+            extra=allocate(p['overfill_mg'],origin)
+            expanded.extend({'batch_id':id,'quantity_mg':nominal[id],'overfill_mg':extra[id]}
+                            for id in origin if nominal[id] or extra[id])
+        picks=expanded
     cost,why=pick_cost(picks,costs,currency,expected)
     if cost is not None and (picks or expected==0):return cost,why,'recorded','Moving weighted-average green cost; actual roast yield and batch picks.'
     if coffee_id in context.get('blend_profiles',set()):return blend_sale_cost(picks,costs,currency,expected,coffee_id,at,context)

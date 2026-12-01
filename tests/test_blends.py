@@ -30,6 +30,35 @@ class Blends(unittest.TestCase):
   self.assertEqual(len(rows(self.db,'SELECT * FROM batch_green_components')),3)
   self.roast();self.assertEqual(self.c.total(),1020000);self.assertEqual(len(green.snapshot(self.db)['unlinked']),0)
   self.assertEqual(len([e for e in green.snapshot(self.db)['events'] if e['batch_code']]),3)
+ def test_source_blend_id_routes_renamed_roasts_and_does_not_match_conflicting_ids(self):
+  self.save()
+  self.op(blends.save_profile,{'coffee_id':'c','source_tag':'Espresso','source_blend_id':'current-blend','version':1})
+  record=self.c.roast_record(uid='id-match',beanId=None,blendId='current-blend',roastName='preblend')
+  result=self.c.runop(roast_import,record)
+  self.assertEqual(blends.batch_snapshot(self.db)[result['batch_id']]['version'],1)
+  self.assertTrue(self.c.runop(roast_import,record)['duplicate'])
+  self.assertEqual(self.c.total(),850000)
+  self.assertTrue(self.c.runop(roast_import,{**record,'uid':'unknown','blendId':'another-blend','roastName':'Espresso'})['pending'])
+  pending=pending_roasts(self.db)[0]
+  self.assertEqual(pending['blend_id'],'another-blend')
+  self.assertIn('blend ID is not mapped',pending['missing'][0])
+  self.assertEqual(blends.route(self.db,{'roastName':'Espresso'}),('c',None))
+ def test_source_blend_id_migration_recovers_only_agreeing_manual_completions(self):
+  self.save()
+  for uid_ in ('manual-1','manual-2'):
+   record=self.c.roast_record(uid=uid_,beanId=None,blendId='current-blend',roastName='preblend')
+   self.assertTrue(self.c.runop(roast_import,record)['pending'])
+   p=next(r for r in pending_roasts(self.db) if r['external_id']==uid_)
+   self.op(complete_roast,{'external_id':uid_,'source_version':p['source_version'],'coffee_id':'c',
+       'roasted_at':p['roasted_at'],'green_g':1000,'output_g':850,'reason':'Verified blend'})
+  self.db.execute('DROP INDEX blend_source_id')
+  self.db.execute('ALTER TABLE blend_profiles DROP COLUMN source_blend_id')
+  self.db.execute("DELETE FROM migrations WHERE name='017_roastworld_blend_ids.sql'")
+  from server.db import migrate
+  migrate(self.c.path)
+  self.assertEqual(blends.profile(self.db,'c')['source_blend_id'],'current-blend')
+  self.assertEqual(self.c.total(),1700000)
+  self.assertEqual(len(rows(self.db,'SELECT * FROM batch_green_components')),6)
  def test_recipe_time_is_roast_time_and_later_changes_do_not_rewrite_batch(self):
   first=self.save();b=self.roast()['batch_id'];before=blends.batch_snapshot(self.db)[b]
   self.save((50,50,0),'2026-11-10T00:00:00Z',1)

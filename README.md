@@ -70,7 +70,7 @@ The bean overview combines roast profiles linked to the same green bean without 
 
 ## Roasted stock and found coffee
 
-Roasted stock shows only balances with physical coffee on hand by default. Fully packed, transferred, sold or consumed stock disappears from that view while its batch and movement history remain intact. Fully reserved stock stays visible. Choose **Balances → Show empty too** to recount an empty scope; positive counts or reversals bring it back automatically. Filters and **Count stock** apply to the same visible scopes.
+Roasted stock has one tile per coffee and roast profile. Open a tile to see its batches, oldest first, with readiness, stock balances by location and form, and stock actions. The **Readiness for** filter changes the rest policy shown. By default the page shows balances with physical coffee on hand, including fully reserved stock. Choose **Balances → Show empty too** to recount a depleted balance. Filters and **Count stock** apply to the same balances.
 
 Use **Add roasted stock** for previously unrecorded coffee. Add it to an existing batch or create a stock-only batch, choose its location and bulk weight or whole-bag quantity, and record a reason. This creates an audited stock adjustment, never a roast or green-bean deduction, and does not change measured roasting yields or complete a roast plan. Enter the original roast date if known. Unknown dates stay unavailable for use/allocation until an administrator reviews the date in batch details. Existing batch policies and holds remain in force.
 

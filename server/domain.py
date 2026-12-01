@@ -28,16 +28,24 @@ def audit(db,actor,action,detail): db.execute('INSERT INTO audit(at,actor,action
 def issue(db,source,external,kind,detail):
     db.execute('INSERT INTO issues VALUES (?,?,?,?,?,?,0) ON CONFLICT(source,external_id,kind) DO UPDATE SET detail=excluded.detail,resolved=0',(uid(),source,external,kind,detail,now(db)))
 def policy(coffee): return {k:coffee[k] for k in ('brew_days','dispatch_days','retail_days','fresh_days','policy_version')}
-def eligibility(batch,use,at):
+def rest_window(batch,use):
     p=json.loads(batch['policy']) if isinstance(batch['policy'],str) else batch['policy']
+    if 'ready_at' in p:
+        return p['ready_at'].get(use),p['fresh_at']
     days=p.get(use+'_days')
+    if not batch['roasted_at'] or days is None: return None,None
+    roasted=dt(batch['roasted_at'])
+    return stamp(roasted+timedelta(days=days)),stamp(roasted+timedelta(days=p['fresh_days']))
+
+def eligibility(batch,use,at):
     if batch['held']: return False,None,'Quality hold'
     if batch['archived']: return False,None,'Archived / exception'
-    if not batch['roasted_at'] or days is None: return False,None,'Policy or roast timestamp missing'
-    ready=dt(batch['roasted_at'])+timedelta(days=days)
-    fresh=dt(batch['roasted_at'])+timedelta(days=p['fresh_days'])
-    if dt(at)>fresh: return False,stamp(ready),'Outside freshness policy'
-    return dt(at)>=ready,stamp(ready),'Ready' if dt(at)>=ready else 'Resting'
+    if batch.get('source_on_hold'): return False,None,'Source batch on hold or archived'
+    ready,fresh=rest_window(batch,use)
+    if not ready: return False,None,'Policy or roast timestamp missing'
+    check=dt(at)
+    if check>dt(fresh): return False,ready,'Outside freshness policy'
+    return check>=dt(ready),ready,'Ready' if check>=dt(ready) else 'Resting'
 
 def order_dispatch_at(db,due_at):
     """Late orders need stock dispatchable now, not before it was roasted.
@@ -48,7 +56,13 @@ def order_dispatch_at(db,due_at):
     return max((due_at,now(db)),key=dt)
 
 def stock(db,id):
-    return one(db,"SELECT s.*,b.coffee_id,b.code,b.roasted_at,b.policy,b.held,b.archived,c.name coffee,c.profile,l.name location,COALESCE(p.name,'Bulk') form,COALESCE(p.weight_mg,0) package_mg,COALESCE((SELECT SUM(quantity_mg) FROM reservations r WHERE r.stock_id=s.id),0) reserved_mg FROM stocks s JOIN batches b ON b.id=s.batch_id LEFT JOIN coffees c ON c.id=b.coffee_id JOIN locations l ON l.id=s.location_id LEFT JOIN packages p ON p.id=s.package_id WHERE s.id=?",(id,))
+    return one(db,"""SELECT s.*,b.coffee_id,b.code,b.roasted_at,b.policy,b.held,b.archived,c.name coffee,c.profile,l.name location,
+        COALESCE(p.name,'Bulk') form,COALESCE(p.weight_mg,0) package_mg,
+        COALESCE((SELECT SUM(quantity_mg) FROM reservations r WHERE r.stock_id=s.id),0) reserved_mg,
+        EXISTS(SELECT 1 FROM packed_lot_sources m JOIN batches source ON source.id=m.source_batch_id
+            WHERE m.lot_id=b.id AND (source.held OR source.archived)) AS source_on_hold
+        FROM stocks s JOIN batches b ON b.id=s.batch_id LEFT JOIN coffees c ON c.id=b.coffee_id
+        JOIN locations l ON l.id=s.location_id LEFT JOIN packages p ON p.id=s.package_id WHERE s.id=?""",(id,))
 def at_roastery(scope):
     return scope.get('location_id')=='roastery'
 
@@ -134,6 +148,8 @@ def add_roasted_stock(db,d,actor,request_id):
     if d.get('batch_id'):
         b=one(db,'SELECT * FROM batches WHERE id=?',(d['batch_id'],))
         if b['archived']:raise ValueError('Restore this batch from archive before adding stock.')
+        if db.execute('SELECT 1 FROM packed_lot_sources WHERE lot_id=?',(b['id'],)).fetchone():
+            raise ValueError('Use Pack bags to record additional mixed coffee with its source weights.')
         batch=b['id']
     else:
         c=one(db,'SELECT * FROM coffees WHERE id=?',(d['coffee_id'],))
@@ -152,8 +168,8 @@ def movement(db,d,actor,request_id):
     if kind=='reverse':
         if not d.get('reason'): raise ValueError('A correction reason is required.')
         original=one(db,'SELECT * FROM movements WHERE id=?',(d['reversal_of'],))
-        if original['kind'] in ('reserve','release','reverse','history','shipment','square_sale','cafe_delivery','cafe_request','cafe_cancel'): raise ValueError('Use an explicit audited adjustment for this operation.')
-        es=rows(db,'SELECT stock_id,delta_mg,delta_overfill_mg FROM entries WHERE movement_id=?',(original['id'],))
+        if original['kind'] in ('reserve','release','reverse','history','shipment','square_sale','cafe_delivery','cafe_request','cafe_cancel','pack_allocations'): raise ValueError('Use an explicit audited adjustment for this operation.')
+        es=rows(db,'SELECT stock_id,delta_mg,delta_overfill_mg FROM entries WHERE movement_id=? ORDER BY delta_mg DESC',(original['id'],))
         for e in es: delta(db,m,e['stock_id'],-e['delta_mg'],-e['delta_overfill_mg'])
         from .green import reverse_production
         reverse_production(db,original['id'],m,actor)
@@ -196,6 +212,8 @@ def movement(db,d,actor,request_id):
         target=weight(d['count_g'])
         if target<0: raise ValueError('Count cannot be negative.')
         if kind=='opening' and not one(db,'SELECT history_only FROM batches WHERE id=?',(s['batch_id'],))['history_only']: raise ValueError('Opening stock is for historical batches only.')
+        if kind=='opening' and db.execute('SELECT 1 FROM packed_lot_sources WHERE lot_id=?',(s['batch_id'],)).fetchone():
+            raise ValueError('Mixed packing lots do not have an opening balance.')
         if kind=='return':
             if not s['held']: raise ValueError('Record returns into a quality-held batch after physical receipt.')
             returned_extra=weight(d.get('return_overfill_g',0))

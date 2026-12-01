@@ -1,15 +1,23 @@
 import {beanOverview,floorPanel} from './today-view.js';
 import {orderHealth,statusSummary} from './status-view.js';
 import {compareStockAge} from './stock-view.js';
+import {orderStockAvailable,physicalPickDialog} from './picking-view.js';
 
 export const cafeRequests=S=>S.orders.filter(o=>o.source==='cafe');
 export const requestOpen=o=>!o.cancelled&&!o.closed_at&&o.lines.some(l=>l.required_mg>0);
 const lineQuantity=(l,h,total=false)=>l.request_form==='bulk'?h.kg(total?l.requested_mg:l.required_mg):`${total?l.quantity:l.unfulfilled} × ${h.grams(l.weight_mg)}`;
 
+export function cafeAllocationLines(S,orderId){
+ return cafeRequests(S).filter(o=>requestOpen(o)&&o.due_at&&(!orderId||o.id===orderId))
+  .sort((a,b)=>a.due_at.localeCompare(b.due_at)||a.number.localeCompare(b.number))
+  .flatMap(o=>o.lines.filter(l=>l.kind==='coffee'&&l.missing_mg>0&&!l.excluded_allocation_mg)
+   .map(l=>({...l,number:o.number,due_at:o.due_at})));
+}
+
 export function cafePage(S,h){
  const {heading,btn,esc,date,empty}=h,requests=cafeRequests(S),open=requests.filter(requestOpen).sort((a,b)=>a.due_at.localeCompare(b.due_at)),history=requests.filter(o=>!requestOpen(o)),rows=beanOverview(S);
  return heading('CAFÉ & RETAIL','Ready for the next service.','Stock on hand, and what the café needs next.',btn('+ New café request','cafe-new',{},'primary'))+
- `<div class="today-dashboard"><div class="today-floor">${floorPanel('cafe',rows,h)}${floorPanel('wall',rows,h)}</div><section class="panel"><div class="panel-heading"><div><span class="eyebrow">FROM THE ROASTERY</span><h2>Café requests</h2><p>${open.length} open · Ready to brew or sell by the requested date</p></div></div>${open.map(o=>{const health=orderHealth(o,S);return `<article class="commitment-card cafe-request"><header class="commitment-header status-${health.tone}"><div><h3>${esc(o.number)}</h3><p>Needed ${date(o.due_at,true)} JST</p></div>${statusSummary(health,esc)}</header><div class="cafe-request-body">${o.lines.filter(l=>l.required_mg>0).map(l=>`<div class="cafe-request-line"><div><b>${esc(S.coffees.find(c=>c.id===l.coffee_id)?.name)}</b><small>${l.request_form==='bulk'?'Bulk · Café brewing':'Bags · Retail shelf'}</small></div><strong>${lineQuantity(l,h)}</strong></div>`).join('')}<div class="actions">${btn('View in Orders','today-order',{id:o.id},'small-btn')}${btn('Edit request','cafe-edit',{id:o.id},'small-btn')}${btn('Record delivery','cafe-deliver',{id:o.id},'primary small-btn')}</div></div></article>`}).join('')||empty('Nothing requested yet','Request bulk coffee for the bar or bags for the retail shelf.')}</section>${history.length?`<details class="panel"><summary>Request history (${history.length})</summary>${history.slice().reverse().map(o=>`<div class="list-row"><div><b>${esc(o.number)}</b><small>${o.cancelled?'Cancelled':'Delivered'} · ${date(o.due_at,true)} JST</small></div>${btn('View in Orders','today-order',{id:o.id},'small-btn')}</div>`).join('')}</details>`:''}</div>`;
+ `<div class="today-dashboard"><div class="today-floor">${floorPanel('cafe',rows,h)}${floorPanel('wall',rows,h)}</div><section class="panel"><div class="panel-heading"><div><span class="eyebrow">FROM THE ROASTERY</span><h2>Café requests</h2><p>${open.length} open · Ready to brew or sell by the requested date</p></div>${open.filter(o=>cafeAllocationLines(S,o.id).length).length>1?btn('Allocate across requests','cafe-allocate',{},'small-btn'):''}</div>${open.map(o=>{const health=orderHealth(o,S);return `<article class="commitment-card cafe-request"><header class="commitment-header status-${health.tone}"><div><h3>${esc(o.number)}</h3><p>Needed ${date(o.due_at,true)} JST</p></div>${statusSummary(health,esc)}</header><div class="cafe-request-body">${o.lines.filter(l=>l.required_mg>0).map(l=>`<div class="cafe-request-line"><div><b>${esc(S.coffees.find(c=>c.id===l.coffee_id)?.name)}</b><small>${l.request_form==='bulk'?'Bulk · Café brewing':'Bags · Retail shelf'}</small></div><strong>${lineQuantity(l,h)}</strong></div>`).join('')}<div class="actions">${cafeAllocationLines(S,o.id).length?btn('Allocate stock','cafe-allocate',{id:o.id},'small-btn'):''}${btn('View in Orders','today-order',{id:o.id},'small-btn')}${btn('Edit request','cafe-edit',{id:o.id},'small-btn')}${btn('Record delivery','cafe-deliver',{id:o.id},'primary small-btn')}</div></div></article>`}).join('')||empty('Nothing requested yet','Request bulk coffee for the bar or bags for the retail shelf.')}</section>${history.length?`<details class="panel"><summary>Request history (${history.length})</summary>${history.slice().reverse().map(o=>`<div class="list-row"><div><b>${esc(o.number)}</b><small>${o.cancelled?'Cancelled':'Delivered'} · ${date(o.due_at,true)} JST</small></div>${btn('View in Orders','today-order',{id:o.id},'small-btn')}</div>`).join('')}</details>`:''}</div>`;
 }
 
 export function cafeRequestForm(order,S,h){
@@ -38,15 +46,35 @@ export function cafeCancelForm(order,h){
 }
 
 export function cafeDeliveryStocks(S,line){
- return S.stocks.filter(s=>s.location_id==='roastery'&&s.coffee_id===line.coffee_id&&s.package_id===line.package_id&&s.free_mg+(S.reservations||[]).filter(r=>r.line_id===line.id&&r.stock_id===s.id).reduce((a,r)=>a+r.quantity_mg,0)>0).sort(compareStockAge);
+ return S.stocks.filter(s=>s.location_id==='roastery'&&s.coffee_id===line.coffee_id&&s.package_id===line.package_id&&orderStockAvailable(S,line,s)>0).sort(compareStockAge);
+}
+
+export function cafeDeliveryDefaults(S,line){
+ const amounts=new Map();
+ for(const r of S.reservations||[]){
+  if(r.line_id===line.id)amounts.set(r.stock_id,(amounts.get(r.stock_id)||0)+r.quantity_mg);
+ }
+ let left=line.required_mg;
+ return cafeDeliveryStocks(S,line).flatMap(s=>{
+  if(!s.readiness[line.use].eligible)return [];
+  const amount=Math.min(left,amounts.get(s.id)||0);
+  if(!amount)return [];
+  left-=amount;
+  return [{stock:s.id,amount:amount/(line.request_form==='bulk'?1000:line.weight_mg)}];
+ });
 }
 
 export function cafeDeliveryForm(order,S,h){
- const {modal,notice,select,field,options,esc,grams,api}=h,lines=order.lines.filter(l=>l.required_mg>0),choices=[];
- const row=l=>{const n=choices.length;choices.push(l);return `<div class="cafe-pick-row"><h3>${esc(S.coffees.find(c=>c.id===l.coffee_id)?.name)} · ${lineQuantity(l,h)} remaining</h3>${select('Roastery batch','stock_'+n,options(cafeDeliveryStocks(S,l).map(s=>[s.id,`${s.code} · ${s.form} · ${s.readiness[l.use].label}`]),'',true))}${field(l.request_form==='bulk'?'Weight delivered (g)':'Bags delivered','amount_'+n,'number','0',`required min="0" step="${l.request_form==='bulk'?'0.001':'1'}"`)}</div>`};
- modal('Deliver café request · '+order.number,notice('Confirm the coffee actually moved: bulk goes to Café, retail bags to Retail wall. Stock must be ready for brewing or retail sale now. For bags, pack any bulk allocations in Orders first.')+`<div id="cafe-picks">${lines.map(row).join('')}</div><div class="quick-actions">${lines.map((l,i)=>`<button type="button" class="secondary" data-cafe-pick="${i}">+ Another batch · ${esc(S.coffees.find(c=>c.id===l.coffee_id)?.name)}</button>`).join('')}</div>`,async(x,key)=>{
-  const picks=choices.flatMap((l,n)=>{const amount=x['amount_'+n];if(!Number(amount))return [];if(l.request_form==='bags'&&!Number.isInteger(Number(amount)))throw Error('Enter whole bags.');return [{line_id:l.id,stock_id:x['stock_'+n],grams:l.request_form==='bulk'?amount:Number(amount)*l.weight_mg/1000}]});
-  await api('cafe-delivery',{order_id:order.id,version:order.cafe.version,picks},key);
- },'Confirm transfer','cafe-editor');
- document.querySelectorAll('[data-cafe-pick]').forEach(b=>b.onclick=()=>document.querySelector('#cafe-picks').insertAdjacentHTML('beforeend',row(lines[Number(b.dataset.cafePick)])));
+ const items=order.lines.filter(l=>l.required_mg>0).map((l,index)=>{
+  const defaults=new Map(cafeDeliveryDefaults(S,l).map(p=>[p.stock,p.amount]));
+  const stocks=cafeDeliveryStocks(S,l).map(stock=>({stock,available:orderStockAvailable(S,l,stock),initial:defaults.get(stock.id)}));
+  return {index,line_id:l.id,title:S.coffees.find(c=>c.id===l.coffee_id)?.name||l.title,
+   use:l.use,bags:l.request_form==='bags',unit_mg:l.weight_mg,target_mg:l.required_mg,stocks};
+ });
+ physicalPickDialog({
+  title:'Deliver café request · '+order.number,
+  intro:h.notice('Ready allocations are filled in. Adjust the amounts to match what you moved. Pack retail bags before delivery.'),
+  items,submit:'Confirm transfer',
+  save:(picks,key)=>h.api('cafe-delivery',{order_id:order.id,version:order.cafe.version,picks},key)
+ },h);
 }
