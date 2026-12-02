@@ -69,7 +69,7 @@ def import_shopify(db, order):
 
 
 def shipping_eligible(db, order):
-    return order['source'] in ('shopify','wholesale') and (order['fulfillment'] in ('FULFILLED','PARTIALLY_FULFILLED') or bool(db.execute('SELECT 1 FROM fulfillment_events WHERE order_id=?',(order['id'],)).fetchone()))
+    return order['source'] in ('shopify','wholesale') and (order['fulfillment'] in ('FULFILLED','PARTIALLY_FULFILLED') or bool(db.execute('SELECT 1 FROM active_fulfillment_events WHERE order_id=?',(order['id'],)).fetchone()))
 
 
 def shipping_snapshot(db):
@@ -332,7 +332,7 @@ def snapshot(db):
     financials={r['order_id']:r for r in rows(db,'SELECT * FROM order_financials')}
     for order in rows(db,"SELECT * FROM orders WHERE source='shopify' AND payment IN ('PAID','PARTIALLY_REFUNDED','REFUNDED')"):
         # Include fulfilled sales and refunded sales with a physical fulfillment.
-        fulfilled=db.execute('SELECT 1 FROM fulfillment_events WHERE order_id=?',(order['id'],)).fetchone()
+        fulfilled=db.execute('SELECT 1 FROM active_fulfillment_events WHERE order_id=?',(order['id'],)).fetchone()
         if order['fulfillment']!='FULFILLED' and not (order['payment'] in ('REFUNDED','PARTIALLY_REFUNDED') and fulfilled):continue
         financial=financials.get(order['id']);data=json.loads(financial['payload']) if financial else {};currency=financial['currency'] if financial else 'JPY'
         lines=rows(db,'SELECT l.*,v.kind,v.coffee_id,v.package_id,p.weight_mg,c.name coffee,c.profile FROM lines l LEFT JOIN variants v ON v.id=l.variant_id LEFT JOIN coffees c ON c.id=v.coffee_id LEFT JOIN packages p ON p.id=v.package_id WHERE l.order_id=?',(order['id'],))
@@ -349,7 +349,7 @@ def snapshot(db):
             if line['kind']!='coffee':issues.append('Product mapping needs review')
             picks=rows(db,'SELECT p.*,s.batch_id,b.code FROM fulfillment_picks p JOIN stocks s ON s.id=p.stock_id JOIN batches b ON b.id=s.batch_id WHERE p.line_id=? AND NOT EXISTS(SELECT 1 FROM movements m WHERE m.reversal_of=p.movement_id)',(line['id'],))
             expected=0
-            for f in rows(db,'SELECT payload FROM fulfillment_events WHERE order_id=?',(order['id'],)):
+            for f in rows(db,'SELECT payload FROM active_fulfillment_events WHERE order_id=?',(order['id'],)):
                 expected+=sum(int(x['quantity'])*(line['weight_mg'] or 0) for x in json.loads(f['payload'])['lines'] if x['line_id']==line['id'])
             if not expected and (fulfilled or order['fulfillment']=='FULFILLED'):
                 expected=int(money_line.get('original_units',line['quantity']))*(line['weight_mg'] or 0)

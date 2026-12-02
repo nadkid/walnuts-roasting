@@ -5,7 +5,7 @@ import {profitPage,profitAction,bindProfit,setProfit,shippingSummary} from './pr
 import {cafePage,cafeRequestForm,cafeCancelForm,cafeDeliveryForm,cafeAllocationLines} from './cafe-view.js';
 import {allocationForm,packingForm,physicalPickDialog,orderStockAvailable,roastPicker,roastCard} from './picking-view.js';
 import {en as t} from './i18n.js';
-import {orderShipmentPicks,shipmentHistory,reopenShipmentForm} from './shipment-view.js';
+import {orderShipmentPicks,shipmentHistory,reopenShipmentForm,replaceShipmentForm} from './shipment-view.js';
 import {selectOrders,orderStatus,isOrderStock} from './order-view.js';
 import {orderHealth,statusSummary,statusLegend} from './status-view.js';
 import {routeForHash,settingsTabs} from './navigation.js';
@@ -160,6 +160,7 @@ case 'fulfillment':{
   submit:'Confirm physical pick',save:(picks,key)=>api('fulfillment-pick',{fulfillment_id:d.id,picks},key)
  },greenHelpers());break;
 }
+case 'shipment-replace':{const f=S.fulfillments.find(f=>f.id===d.id);if(f?.replacement_options?.length)replaceShipmentForm(f,greenHelpers());break;}
 case 'shipment-reopen':{const f=S.orders.flatMap(o=>o.shipment_reconciliations||[]).find(f=>f.fulfillment_id===d.id);if(f)reopenShipmentForm(f,S,greenHelpers());break;}
 case 'link-plan':{const b=S.batches.find(b=>b.id===d.id);modal('Link actual batch to its roast plan',notice('This batch already created physical stock. Linking replaces the plan’s expected supply with this existing measured output; no additional stock is created.')+select('Matching open plan','plan_id',options(S.plans.filter(p=>p.coffee_id===b.coffee_id&&p.status==='planned').map(p=>[p.id,date(p.roast_at,true)+' · '+grams(p.green_mg)+' green'])))+area('Match confirmation / reason','reason','','required'),(x,key)=>api('link-plan',{batch_id:b.id,...x},key),'Link completion');break;}
 case 'new-plan':planForm();break;

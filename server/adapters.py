@@ -74,7 +74,7 @@ class Shopify:
                 o['lines']=self.connection(o['id'],'lineItems','id title sku quantity currentQuantity unfulfilledQuantity variant{id} priceAfterAllDiscountsBeforeTaxesSet{shopMoney{amount currencyCode}} originalTotalSet{shopMoney{amount currencyCode}} discountAllocations{allocatedAmountSet{shopMoney{amount currencyCode}}} taxLines{priceSet{shopMoney{amount currencyCode}}}')
                 shipping=self.connection(o['id'],'shippingLines','title deliveryCategory isRemoved taxLines{priceSet{shopMoney{amount currencyCode}}}')
                 o['shippingLines']=shipping
-                o['deliveryMethod']=' / '.join(s['title']+((' · '+s['deliveryCategory']) if s.get('deliveryCategory') else '') for s in shipping) or 'Not supplied — confirm dispatch / pickup'
+                o['deliveryMethod']=' / '.join(s['title']+((' · '+s['deliveryCategory']) if s.get('deliveryCategory') else '') for s in shipping if not s.get('isRemoved')) or 'Not supplied — confirm dispatch / pickup'
                 details=self.query('query($id:ID!){order(id:$id){refunds{id createdAt totalRefundedSet{shopMoney{amount currencyCode}}} fulfillments(first:250){id createdAt status}}}',{'id':o['id']})['order']
                 fs=details['fulfillments'];o['refunds']=details.get('refunds',[])
                 for refund in o['refunds']:
@@ -132,15 +132,15 @@ class Scheduler:
                         db.execute("INSERT OR IGNORE INTO variants(id,sku,kind) VALUES (?,?,'unresolved')",(item['id'],item['sku']))
                         products.upsert(db,'shopify',item)
                 cfg=settings(db)
-                # Repair the formerly unquoted date query with a full initial-window backfill.
-                since=(cfg.get('shopify_watermark') if cfg.get('shopify_import_version')==3 else None) or stamp(dt(stamp())-timedelta(days=59))
+                # Replay the initial window once to retire previously imported cancellations.
+                since=(cfg.get('shopify_watermark') if cfg.get('shopify_import_version')==4 else None) or stamp(dt(stamp())-timedelta(days=59))
                 since=stamp(dt(since)-timedelta(minutes=10))
                 for record in api.orders(since):
                     with transaction(db):order_import(db,record)
                     count+=1
                 with transaction(db):
                     db.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('shopify_watermark',json.dumps(started)))
-                    db.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('shopify_import_version',json.dumps(3)))
+                    db.execute('INSERT INTO settings VALUES (?,?) ON CONFLICT(key) DO UPDATE SET value=excluded.value',('shopify_import_version',json.dumps(4)))
                     db.execute('UPDATE webhook_deliveries SET processed_at=? WHERE processed_at IS NULL AND received_at<=?',(stamp(),started))
                     products.seed_shopify(db)
             message=result['message'] if source=='square' else (f'{count} records checked; {ignored} before import start; {review} need review') if source=='roastworld' else f'{count} records reconciled'

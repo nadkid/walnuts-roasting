@@ -20,7 +20,7 @@ class Adapters(unittest.TestCase):
         o={'id':'gid://shopify/Order/1','name':'#1','updatedAt':'2026-11-20T01:00:00Z','cancelledAt':None,'displayFinancialStatus':'PAID','displayFulfillmentStatus':'PARTIALLY_FULFILLED'}
         line={'id':'gid://shopify/LineItem/1','title':'Coffee','sku':'COFFEE','quantity':2,'currentQuantity':2,'unfulfilledQuantity':1,'variant':{'id':'gid://shopify/ProductVariant/1'}}
         responses=[{'orders':{'nodes':[o],'pageInfo':{'hasNextPage':True,'endCursor':'outer1'}}},{'order':{'lineItems':{'nodes':[line],'pageInfo':{'hasNextPage':True,'endCursor':'line1'}}}},{'order':{'lineItems':{'nodes':[],'pageInfo':{'hasNextPage':False,'endCursor':None}}}},{'order':{'fulfillments':[{'id':'gid://shopify/Fulfillment/1','status':'SUCCESS','createdAt':'2026-11-20T00:00:00Z'}]}},{'fulfillment':{'fulfillmentLineItems':{'nodes':[{'quantity':1,'lineItem':{'id':line['id']}}],'pageInfo':{'hasNextPage':False,'endCursor':None}}}},{'orders':{'nodes':[],'pageInfo':{'hasNextPage':False,'endCursor':None}}}]
-        responses.insert(3,{'order':{'shippingLines':{'nodes':[{'title':'Local pickup','deliveryCategory':'PICKUP'}],'pageInfo':{'hasNextPage':False,'endCursor':None}}}})
+        responses.insert(3,{'order':{'shippingLines':{'nodes':[{'title':'Local pickup','deliveryCategory':'PICKUP'},{'title':'Removed shipping','isRemoved':True}],'pageInfo':{'hasNextPage':False,'endCursor':None}}}})
         with patch.dict(os.environ,{'SHOPIFY_SHOP':'test.myshopify.com','SHOPIFY_ACCESS_TOKEN':'fixture-only'},clear=True),patch.object(Shopify,'query',side_effect=responses) as q:
             result=list(Shopify().orders('2026-11-01T00:00:00Z'))
             self.assertEqual(result[0]['deliveryMethod'],'Local pickup · PICKUP');self.assertEqual(len(result),1);self.assertEqual(result[0]['lines'][0]['unfulfilledQuantity'],1);self.assertEqual(result[0]['fulfillments'][0]['lines'][0]['quantity'],1)
@@ -66,17 +66,18 @@ class Adapters(unittest.TestCase):
             self.assertEqual(case.total(),850000)
         finally:case.tearDown()
 
-    def test_query_fix_backfills_before_reusing_old_watermark(self):
+    def test_status_import_backfills_before_reusing_old_watermark(self):
         case=test_core.Core();case.setUp()
         try:
             case.db.execute('INSERT INTO settings VALUES (?,?)',('shopify_watermark',json.dumps('2026-11-05T05:00:00Z')))
+            case.db.execute('INSERT INTO settings VALUES (?,?)',('shopify_import_version',json.dumps(3)))
             with patch.dict(os.environ,{'SHOPIFY_SHOP':'test.myshopify.com','SHOPIFY_ACCESS_TOKEN':'fixture'},clear=True),patch('server.adapters.Shopify') as client:
                 client.return_value.orders.return_value=iter([])
                 self.assertEqual(Scheduler(case.path).sync('shopify')['status'],'success')
                 from server.domain import dt,stamp
                 from server.db import settings
                 self.assertGreater((dt(stamp())-dt(client.return_value.orders.call_args.args[0])).days,50)
-                self.assertEqual(settings(case.db)['shopify_import_version'],3)
+                self.assertEqual(settings(case.db)['shopify_import_version'],4)
         finally:case.tearDown()
 
     def test_roast_import_start_skips_old_invalid_logs_and_clears_only_their_reviews(self):

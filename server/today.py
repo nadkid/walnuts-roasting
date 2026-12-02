@@ -81,7 +81,7 @@ def customer_roast(db):
     for d in demands:grouped[d['coffee_id']].append(d)
     yields={r['coffee_id']:(r['o']*10000//r['g']) for r in rows(db,'''SELECT coffee_id,SUM(output_mg) o,SUM(green_mg) g
         FROM batches WHERE output_mg>0 AND green_mg>output_mg GROUP BY coffee_id''')}
-    pending_pick_coffees={r['coffee_id'] for r in rows(db,'''SELECT DISTINCT v.coffee_id FROM fulfillment_events f JOIN lines l ON l.order_id=f.order_id JOIN variants v ON v.id=l.variant_id WHERE f.recorded=0 AND v.kind='coffee' ''')}
+    pending_pick_coffees={r['coffee_id'] for r in rows(db,'''SELECT DISTINCT v.coffee_id FROM active_fulfillment_events f JOIN lines l ON l.order_id=f.order_id JOIN variants v ON v.id=l.variant_id WHERE f.recorded=0 AND v.kind='coffee' ''')}
     tiles=[]
     for c in profiles.values():
         ds=grouped[c['id']]

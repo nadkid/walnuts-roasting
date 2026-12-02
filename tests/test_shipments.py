@@ -155,9 +155,10 @@ class HistoricalShipments(unittest.TestCase):
             {'id': 'larger', 'variant': {'id': 'v2'}, 'title': '150 g variant', 'quantity': 1, 'unfulfilledQuantity': 0},
         ])
         self.fulfillment['lines'] = [{'line_id': line['id'], 'quantity': 1} for line in order['lines']]
-        order['fulfillments'] = [self.fulfillment]
-        # Use a fresh event because Shopify fulfillment payloads are immutable on reimport.
-        self.fulfillment['id'] = 'mixed-sizes'
+        order['fulfillments'] = [
+            {**self.fulfillment, 'id': 'mixed-sizes'},
+            {'id': 'old-shipment', 'createdAt': self.fulfillment['createdAt'], 'status': 'CANCELLED', 'lines': []},
+        ]
         self.c.runop(order_import, order)
         bulk = stock_id(self.db, self.c.batch(output=250, roasted='2026-10-29T03:00:00Z'), 'roastery')
         batch = self.c.batch(output=100, roasted='2026-10-30T03:00:00Z')
@@ -173,6 +174,73 @@ class HistoricalShipments(unittest.TestCase):
             {'line_id': line, 'stock_id': scope, 'grams': grams} for line, scope, grams in picks
         ]}, 'Roaster', 'mixed-pick')
         self.assertEqual(self.c.total(), 0)
+
+    def test_cancelled_pickup_disappears_and_cannot_be_picked(self):
+        shipping = {**self.fulfillment, 'id': 'shipping', 'createdAt': '2026-11-04T03:00:00Z'}
+        pickup = {**self.fulfillment, 'status': 'CANCELLED'}
+        before = self.inventory()
+        self.c.order(0, 2, fulfillments=[pickup, shipping])
+        self.assertEqual([f['id'] for f in self.snapshot()['fulfillments']], ['shipping'])
+        self.assertEqual(one(self.db, "SELECT resolved FROM issues WHERE external_id='old-shipment'")['resolved'], 1)
+        with self.assertRaisesRegex(ValueError, 'cancelled or marked duplicate'):
+            self.pick([])
+        # A repeated success snapshot cannot revive the canceled fulfillment.
+        self.c.order(0, 2, fulfillments=[self.fulfillment, shipping])
+        self.assertEqual([f['id'] for f in self.snapshot()['fulfillments']], ['shipping'])
+        self.assertEqual(self.inventory(), before)
+        self.assertEqual(len(rows(self.db, 'SELECT * FROM orders')), 1)
+
+    def test_matching_success_records_require_a_choice_and_deduct_once(self):
+        shipping = {**self.fulfillment, 'id': 'shipping', 'createdAt': '2026-11-04T03:00:00Z'}
+        self.c.order(0, 2, fulfillments=[self.fulfillment, shipping])
+        before = self.inventory()
+        pending = self.snapshot()['fulfillments']
+        self.assertEqual({f['id']: [r['id'] for r in f['replacement_options']] for f in pending},
+                         {'old-shipment': ['shipping'], 'shipping': ['old-shipment']})
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            shipment_pick_options(self.db, 'old-shipment')
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            self.pick([])
+        correction = {'fulfillment_id': 'old-shipment', 'kept_id': 'shipping'}
+        self.c.runop(shipments.replace_duplicate, correction, 'Manager', 'duplicate')
+        self.assertTrue(self.c.runop(shipments.replace_duplicate, correction, 'Manager', 'duplicate')['duplicate'])
+        self.c.order(0, 2, fulfillments=[self.fulfillment, shipping])
+        self.assertEqual(self.inventory(), before)
+        self.assertEqual([f['id'] for f in self.snapshot()['fulfillments']], ['shipping'])
+        with self.assertRaisesRegex(ValueError, 'marked duplicate'):
+            self.pick([])
+        bulk = stock_id(self.db, self.c.batch(roasted='2026-10-30T03:00:00Z'), 'roastery')
+        self.c.runop(fulfillment_pick, {'fulfillment_id': 'shipping', 'picks': [
+            {'line_id': 'l', 'stock_id': bulk, 'grams': 200}
+        ]}, 'Roaster', 'shipping-pick')
+        self.assertEqual(self.c.total(), 650000)
+        self.assertEqual(self.snapshot()['fulfillments'], [])
+        self.assertEqual(len(rows(self.db, 'SELECT * FROM active_fulfillment_events')), 1)
+
+    def test_genuine_split_remains_pickable_even_when_each_parcel_has_the_same_contents(self):
+        partial = {**self.fulfillment, 'id': 'first-parcel', 'lines': [{'line_id': 'l', 'quantity': 1}]}
+        self.c.order(0, 2, fulfillments=[{**self.fulfillment, 'status': 'CANCELLED'}, partial, {**partial, 'id': 'shipping'}])
+        self.assertTrue(all('replacement_options' not in f for f in self.snapshot()['fulfillments']))
+        for event in ('first-parcel', 'shipping'):
+            self.assertEqual(shipment_pick_options(self.db, event)['items'][0]['target_mg'], 100000)
+        with self.assertRaisesRegex(ValueError, 'matching'):
+            self.c.runop(shipments.replace_duplicate, {'fulfillment_id': 'first-parcel', 'kept_id': 'shipping'},
+                         'Manager', 'bad-duplicate')
+
+    def test_cancelled_shipment_with_posted_pick_still_blocks_second_deduction(self):
+        bulk = stock_id(self.db, self.c.batch(roasted='2026-10-30T03:00:00Z'), 'roastery')
+        self.pick([(bulk, 200)])
+        shipping = {**self.fulfillment, 'id': 'shipping'}
+        self.c.order(0, 2, fulfillments=[{**self.fulfillment, 'status': 'CANCELLED'}, shipping])
+        pending, = self.snapshot()['fulfillments']
+        self.assertEqual(pending['replacement_options'][0]['recorded'], 1)
+        with self.assertRaisesRegex(ValueError, 'overlap'):
+            shipment_pick_options(self.db, 'shipping')
+        self.c.runop(shipments.replace_duplicate, {'fulfillment_id': 'shipping', 'kept_id': 'old-shipment'},
+                     'Manager', 'preserve-pick')
+        self.assertEqual(self.c.total(), 650000)
+        self.assertEqual(self.snapshot()['fulfillments'], [])
+        self.assertEqual(len(rows(self.db, 'SELECT * FROM fulfillment_picks')), 1)
 
     def test_reopen_restores_reminder_with_history_and_can_be_acknowledged_again(self):
         before=self.inventory();self.op();self.op('reopen',reason='Marked the wrong shipment')

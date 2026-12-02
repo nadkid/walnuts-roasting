@@ -4,7 +4,7 @@ from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from .db import uid, one, rows, settings
 from .order_rules import order_lines
-from . import blends
+from . import blends, shipments
 from .domain import JST, stamp, now, dt, weight, positive, create_batch, issue, audit, stock, delta, begin_move, eligibility
 
 def roast_import(db,r,actor='Roast.World'):
@@ -96,33 +96,28 @@ def order_import(db,o,actor='Shopify'):
     for l in rows(db,'SELECT id FROM lines WHERE order_id=?',(id,)):
         if l['id'] not in seen:
             db.execute('UPDATE lines SET unfulfilled=0 WHERE id=?',(l['id'],));release_excess(db,l['id'],0,actor)
-    for f in o.get('fulfillments',[]):
-        if f.get('status') not in ('SUCCESS','success'): continue
-        db.execute('INSERT OR IGNORE INTO fulfillment_events VALUES (?,?,?,?,0)',(f['id'],id,stamp(f['createdAt']),json.dumps(f)))
-        event=one(db,'SELECT * FROM fulfillment_events WHERE id=?',(f['id'],))
-        if not event['recorded']: issue(db,'shopify',f['id'],'external_fulfillment','Shopify confirms fulfillment. Record the actual batch pick; inventory has not been guessed or deducted.')
+    shipments.import_events(db,o,actor)
     from .profit import import_shopify
     import_shopify(db,o)
     return {'order_id':id}
 
 def shipment_requirements(db, fulfillment_id):
     event = one(db, 'SELECT * FROM fulfillment_events WHERE id=?', (fulfillment_id,))
+    if not db.execute('SELECT 1 FROM active_fulfillment_events WHERE id=?', (fulfillment_id,)).fetchone():
+        raise ValueError('This fulfillment was cancelled or marked duplicate. Refresh Orders.')
+    if fulfillment_id in shipments.conflicting_events(db, event['order_id']):
+        raise ValueError('Shopify fulfillment quantities overlap. Resolve the duplicate before recording a stock pick.')
     if event['recorded']:
         raise ValueError('Fulfillment already reconciled.')
     lines = {line['id']: line for line in order_lines(db, event['order_id'])}
     required = {}
-    for item in json.loads(event['payload'])['lines']:
-        line = lines.get(item['line_id'])
+    for line_id, quantity in shipments.event_quantities(event).items():
+        line = lines.get(line_id)
         if line and line['kind'] == 'noncoffee':
             continue
         if not line or line['kind'] != 'coffee' or not line['weight_mg']:
             raise ValueError('Map every coffee variant before confirming the pick.')
-        quantity = int(item['quantity'])
-        if quantity < 0:
-            raise ValueError('Invalid shipment quantity.')
-        if quantity:
-            entry = required.setdefault(line['id'], {**line, 'target_mg': 0})
-            entry['target_mg'] += quantity * line['weight_mg']
+        required[line_id] = {**line, 'target_mg': quantity * line['weight_mg']}
     return event, required
 
 

@@ -18,7 +18,9 @@ export function orderHealth(order,S){
   const lines=order.lines||[],remaining=lines.filter(l=>l.unfulfilled>0);
   if(order.cancelled)return health('yellow','Cancelled','This order is no longer an active commitment.');
   if(order.wholesale?.status==='DRAFT')return health('yellow','Draft order','Confirm the wholesale order before production.');
-  const needsPick=(S.fulfillments||[]).some(f=>f.order_id===order.id);
+  const pending=(S.fulfillments||[]).filter(f=>f.order_id===order.id);
+  if(pending.some(f=>f.replacement_options))return attention('Review overlapping Shopify fulfillments.');
+  const needsPick=pending.length>0;
   if(order.fulfillment==='FULFILLED'||(lines.length&&!remaining.length))return needsPick?attention('Shipment confirmed; record the actual stock pick.'):health('green','Fulfilled','All items have been fulfilled.');
   if(order.closed_at)return attention('Archived order still has unfulfilled items.');
   if(past(order.due_at,S.clock))return health('red','Overdue','The dispatch or pickup deadline has passed.');
