@@ -9,12 +9,6 @@ export function orderShipmentPicks(order,S,h){
  return pendingShipments((S.fulfillments||[]).filter(f=>f.order_id===order.id),S,h,{embedded:true});
 }
 
-export function missingPickStockNotice(items,S,h){
- const missing=items.filter(item=>!S.stocks.some(s=>s.coffee_id===item.line.coffee_id&&s.package_id===item.line.package_id&&s.free_mg>0));
- if(!missing.length)return '';
- return h.notice(`<b>No matching packed stock for ${missing.map(i=>h.esc(i.line.title)).join(', ')}.</b><br>If the shipped bags are still recorded as bulk, record their packing in Roasted stock first. For coffee from before batch tracking, ${h.admin()?'use “Shipped from pre-dashboard stock” on this order and add a note':'ask an administrator to reconcile the shipment as pre-dashboard stock'}.`);
-}
-
 export function shipmentHistory(order,h){
  const records=order.shipment_reconciliations||[];
  if(!records.length)return '';

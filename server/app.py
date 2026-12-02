@@ -6,7 +6,7 @@ from http.cookies import SimpleCookie
 from urllib.parse import urlsplit,parse_qs
 from .db import ROOT,connect,migrate,transaction,rows,one,settings,uid
 from .domain import *
-from .imports import roast_import,order_import,csv_preview,fulfillment_pick,release_excess
+from .imports import roast_import,order_import,csv_preview,fulfillment_pick,shipment_pick_options,release_excess
 from .roast_review import pending_roasts,complete_roast
 from .planner import plan
 from .today import customer_roast
@@ -246,6 +246,7 @@ class Handler(BaseHTTPRequestHandler):
         if path=='/api/link-plan':return link_completed_plan(db,d,actor,request)
         if path=='/api/wholesale':return save_order(db,d,actor,request)
         if path=='/api/wholesale-dispatch':return dispatch_order(db,d,actor,request)
+        if path=='/api/fulfillment-pick-options':return shipment_pick_options(db,d['fulfillment_id'])
         if path=='/api/fulfillment-pick':return fulfillment_pick(db,d,actor,request)
         if path=='/api/fulfillment-reconcile':return shipments.reconcile(db,d,actor,request)
         if path=='/api/settings':

@@ -6,7 +6,7 @@ from server import shipments
 from server.app import state
 from server.db import one,rows
 from server.domain import stock_id
-from server.imports import fulfillment_pick
+from server.imports import fulfillment_pick, shipment_pick_options
 
 
 class HistoricalShipments(unittest.TestCase):
@@ -47,12 +47,79 @@ class HistoricalShipments(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'different data'):self.op(reason='Different reason')
         with self.assertRaisesRegex(ValueError,'already been reconciled'):self.op(key='second-request')
     def test_real_picks_cannot_be_reclassified_or_reopened(self):
-        batch=self.c.batch();bulk=stock_id(self.db,batch,'roastery');self.c.move(bulk,'pack',package_id='p',units='2')
+        batch=self.c.batch(roasted='2026-10-31T03:00:00Z');bulk=stock_id(self.db,batch,'roastery');self.c.move(bulk,'pack',package_id='p',units='2')
         self.c.runop(fulfillment_pick,{'fulfillment_id':'old-shipment','picks':[{'line_id':'l','stock_id':stock_id(self.db,batch,'roastery','p'),'grams':200}]},'Tester','real-pick')
         before=self.inventory()
         for action in ('pre_dashboard','reopen'):
             with self.assertRaisesRegex(ValueError,'physical stock pick'):self.op(action=action)
         self.assertEqual(self.inventory(),before);self.assertEqual(rows(self.db,'SELECT * FROM fulfillment_reconciliations'),[])
+    def pick(self, amounts, key='actual'):
+        return self.c.runop(fulfillment_pick, {'fulfillment_id': self.fulfillment['id'], 'picks': [
+            {'line_id': 'l', 'stock_id': scope, 'grams': grams} for scope, grams in amounts
+        ]}, 'Roaster', key)
+
+    def test_shipped_without_allocations_combines_bags_and_two_bulk_batches_once(self):
+        self.db.execute('UPDATE coffees SET fresh_days=8')
+        batch = self.c.batch(roasted='2026-10-31T03:00:00Z')
+        other = self.c.batch(roasted='2026-10-30T03:00:00Z', location_id='packing')
+        bulk = stock_id(self.db, batch, 'roastery')
+        packing = stock_id(self.db, other, 'packing')
+        self.c.move(bulk, 'pack', package_id='p', units=1)
+        packed = stock_id(self.db, batch, 'roastery', 'p')
+        self.db.execute('UPDATE fulfillment_events SET payload=?', (json.dumps({'lines': [
+            {'line_id': 'l', 'quantity': 1}, {'line_id': 'l', 'quantity': 1}]}),))
+        item, = shipment_pick_options(self.db, 'old-shipment')['items']
+        self.assertEqual(item['target_mg'], 200000)
+        self.assertEqual({r['stock']['id']: r['bags'] for r in item['stocks']}, {bulk: False, packing: False, packed: True})
+        self.assertTrue(all(r['stock']['readiness']['dispatch']['eligible'] for r in item['stocks']))
+        amounts = [(packed, 100), (bulk, 38.125), (packing, 61.875)]
+        before = self.c.total()
+        self.pick(amounts)
+        self.assertTrue(self.pick(amounts)['duplicate'])
+        self.assertEqual(self.c.total(), before - 200000)
+        self.assertEqual({r['stock_id']: r['quantity_mg'] for r in rows(self.db, 'SELECT * FROM fulfillment_picks')},
+                         {packed: 100000, bulk: 38125, packing: 61875})
+        self.assertEqual(self.snapshot()['fulfillments'], [])
+
+    def test_shipment_picker_blocks_incompatible_sources_and_rolls_back(self):
+        bulk = stock_id(self.db, self.c.batch(roasted='2026-10-31T03:00:00Z'), 'roastery')
+        after = stock_id(self.db, self.c.batch(), 'roastery')
+        self.c.move(bulk, 'transfer', grams=120, location_id='cafe')
+        batch = one(self.db, 'SELECT batch_id FROM stocks WHERE id=?', (bulk,))['batch_id']
+        cafe = stock_id(self.db, batch, 'cafe')
+        self.db.execute("INSERT INTO packages VALUES ('other','150 g',150000)")
+        self.c.move(bulk, 'pack', package_id='other', units=1)
+        wrong_bag = stock_id(self.db, batch, 'roastery', 'other')
+        self.db.execute("INSERT INTO coffees VALUES ('other','Other coffee','Filter',0,0,0,90,8500,1)")
+        wrong_bean = stock_id(self.db, self.c.batch(coffee_id='other', roasted='2026-10-30T03:00:00Z'), 'roastery')
+        item, = shipment_pick_options(self.db, 'old-shipment')['items']
+        options = {r['stock']['id']: r['stock']['readiness']['dispatch'] for r in item['stocks']}
+        self.assertEqual(set(options), {bulk, after})
+        self.assertEqual(options[after]['label'], 'Roasted after shipment')
+        for invalid in (after, cafe, wrong_bag, wrong_bean):
+            with self.subTest(scope=invalid):
+                before = self.inventory()
+                with self.assertRaises(ValueError):
+                    self.pick([(bulk, 100), (invalid, 100)])
+                self.assertEqual(self.inventory(), before)
+        with self.assertRaisesRegex(ValueError, 'exactly cover'):
+            self.pick([(bulk, 150)])
+
+    def test_partial_shipment_preserves_reservations_and_rechecks_current_balance(self):
+        self.c.order(1, 3, fulfillments=[self.fulfillment])
+        batch = self.c.batch(output=240, roasted='2026-10-31T03:00:00Z')
+        bulk = stock_id(self.db, batch, 'roastery')
+        self.assertEqual(shipment_pick_options(self.db, 'old-shipment')['items'][0]['stocks'][0]['available'], 240000)
+        self.c.reserve(bulk, 100)
+        self.assertEqual(shipment_pick_options(self.db, 'old-shipment')['items'][0]['stocks'][0]['available'], 140000)
+        before = self.inventory()
+        with self.assertRaisesRegex(ValueError, 'Insufficient free stock'):
+            self.pick([(bulk, 200)])
+        self.assertEqual(self.inventory(), before)
+        self.db.execute("UPDATE batches SET held=1 WHERE id=?", (batch,))
+        with self.assertRaisesRegex(ValueError, 'Quality hold'):
+            self.pick([(bulk, 200)])
+
     def test_reopen_restores_reminder_with_history_and_can_be_acknowledged_again(self):
         before=self.inventory();self.op();self.op('reopen',reason='Marked the wrong shipment')
         self.assertEqual(self.inventory(),before);self.assertEqual(shipments.active(self.db),[])

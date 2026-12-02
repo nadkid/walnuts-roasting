@@ -5,7 +5,7 @@ import {profitPage,profitAction,bindProfit,setProfit,shippingSummary} from './pr
 import {cafePage,cafeRequestForm,cafeCancelForm,cafeDeliveryForm,cafeAllocationLines} from './cafe-view.js';
 import {allocationForm,packingForm,physicalPickDialog,orderStockAvailable,roastPicker,roastCard} from './picking-view.js';
 import {en as t} from './i18n.js';
-import {orderShipmentPicks,missingPickStockNotice,shipmentHistory,shipmentReconciliationForm} from './shipment-view.js';
+import {orderShipmentPicks,shipmentHistory,shipmentReconciliationForm} from './shipment-view.js';
 import {selectOrders,orderStatus,isOrderStock} from './order-view.js';
 import {orderHealth,statusSummary,statusLegend} from './status-view.js';
 import {routeForHash,settingsTabs} from './navigation.js';
@@ -126,7 +126,7 @@ case 'logout':await api('logout',{});session=await api('session');loginScreen();
 case 'settings-tab':tab=d.tab;if(location.hash!=='#settings/'+tab)location.hash='settings/'+tab;else draw();break;
 case 'new-wholesale':wholesaleForm();break;
 case 'edit-wholesale':wholesaleForm(S.orders.find(o=>o.id===d.id));break;
-case 'wholesale-dispatch':{const o=S.orders.find(o=>o.id===d.id);fulfillmentForm({id:o.id,order:o,payload:JSON.stringify({lines:o.lines.filter(l=>l.unfulfilled).map(l=>({line_id:l.id,quantity:l.unfulfilled}))})},true);break;}
+case 'wholesale-dispatch':{const o=S.orders.find(o=>o.id===d.id);wholesaleDispatchForm(o);break;}
 case 'count-stock-page':chooseStock('count',selectStocks(S.stocks,filters,localInput).map(s=>s.id));break;
 case 'add-roasted-stock':addRoastedStockForm(S,greenHelpers());break;
 case 'clear-stock-filters':filters={balance:'on-hand',use:'brew',coffee:'',location:'',form:'',reservation:'',readiness:'',date:''};draw();break;
@@ -152,7 +152,14 @@ case 'cafe-allocate':{const lines=cafeAllocationLines(S,d.id);if(lines.length)al
 case 'allocations':{const rs=S.reservations.filter(r=>r.line_id===d.line);modal('Manage allocations',rs.map(r=>`<div class="list-row"><div><b>${esc(r.code)}</b><small>${grams(r.quantity_mg)} · ${esc(S.stocks.find(s=>s.id===r.stock_id)?.location)} · due ${date(r.due_at,true)}</small></div>${btn('Release','release',{id:r.id},'small-btn')}</div>`).join(''),null);$('#modal').querySelectorAll('[data-action]').forEach(b=>b.onclick=()=>action(b.dataset).catch(e=>toast(e.message,true)));break}
 case 'release':{const r=S.reservations.find(r=>r.id===d.id);modal('Release reservation',notice(`Release ${grams(r.quantity_mg)} from ${esc(r.code)}. Physical on-hand quantity will not increase.`)+area('Reason','reason'),(x,key)=>api('move',{kind:'release',stock_id:r.stock_id,reservation_id:r.id,reason:x.reason},key),'Release');break}
 case 'pack-reservation':{const line=S.orders.flatMap(o=>o.lines).find(l=>l.id===d.id);packingForm(S,greenHelpers(),{line});break}
-case 'fulfillment':fulfillmentForm(S.fulfillments.find(f=>f.id===d.id));break;
+case 'fulfillment':{
+ const {items}=await api('fulfillment-pick-options',{fulfillment_id:d.id});
+ physicalPickDialog({title:'Record the actual shipment pick',
+  intro:notice('Enter whole bags from packed stock, or grams from the bulk batches used to pack this shipment. You can split a line across batches. Dispatch readiness is shown for the shipment date.'),
+  items,exact:true,emptyMessage:'No matching bags or roastery / packing-area bulk remain on hand for this coffee.',
+  submit:'Confirm physical pick',save:(picks,key)=>api('fulfillment-pick',{fulfillment_id:d.id,picks},key)
+ },greenHelpers());break;
+}
 case 'shipment-historical':{const f=S.fulfillments.find(f=>f.id===d.id);if(f)shipmentReconciliationForm(f,S,greenHelpers());break;}
 case 'shipment-reopen':{const f=S.orders.flatMap(o=>o.shipment_reconciliations||[]).find(f=>f.fulfillment_id===d.id);if(f)shipmentReconciliationForm(f,S,greenHelpers(),true);break;}
 case 'link-plan':{const b=S.batches.find(b=>b.id===d.id);modal('Link actual batch to its roast plan',notice('This batch already created physical stock. Linking replaces the plan’s expected supply with this existing measured output; no additional stock is created.')+select('Matching open plan','plan_id',options(S.plans.filter(p=>p.coffee_id===b.coffee_id&&p.status==='planned').map(p=>[p.id,date(p.roast_at,true)+' · '+grams(p.green_mg)+' green'])))+area('Match confirmation / reason','reason','','required'),(x,key)=>api('link-plan',{batch_id:b.id,...x},key),'Link completion');break;}
@@ -209,23 +216,18 @@ function wholesaleForm(order){
  }
  $('#add-wholesale-line').onclick=()=>{$('#modal .wholesale-lines').insertAdjacentHTML('beforeend',lineFields());bindLines()};bindLines();
 }
-function fulfillmentForm(f,wholesale=false){
-const items=JSON.parse(f.payload).lines.map(i=>({...i,line:S.orders.flatMap(o=>o.lines).find(l=>l.id===i.line_id)})).filter(i=>i.line?.kind!=='noncoffee');
-if(items.some(i=>!i.line||i.line.kind!=='coffee')){toast('Map the remaining variants before recording a pick.',true);return}
-const picks=items.map((item,index)=>{
- const l=item.line;
- const stocks=S.stocks.filter(s=>s.coffee_id===l.coffee_id&&s.package_id===l.package_id)
-  .map(s=>({stock:s,available:orderStockAvailable(S,l,s,wholesale)}))
-  .filter(p=>p.available>0).sort((a,b)=>compareStockAge(a.stock,b.stock));
- return {index,line_id:l.id,title:l.title,use:'dispatch',bags:true,unit_mg:l.weight_mg,target_mg:item.quantity*l.weight_mg,stocks};
-});
-physicalPickDialog({
- title:wholesale?'Record wholesale dispatch':'Record the actual shipment pick',
- intro:notice(wholesale?'Enter the bags you actually handed over. You can record a partial dispatch.':'Enter the bags actually picked for this shipment.')+(!wholesale?missingPickStockNotice(items,S,greenHelpers()):''),
- items:picks,exact:!wholesale,submit:wholesale?'Confirm dispatch':'Confirm physical pick',
- save:(picks,key)=>api(wholesale?'wholesale-dispatch':'fulfillment-pick',
-  wholesale?{order_id:f.order.id,version:f.order.wholesale.version,picks}:{fulfillment_id:f.id,picks},key)
-},greenHelpers());
+function wholesaleDispatchForm(order){
+ const items=order.lines.filter(line=>line.unfulfilled&&line.kind!=='noncoffee');
+ if(items.some(line=>line.kind!=='coffee')){toast('Map the remaining variants before recording a pick.',true);return}
+ const picks=items.map((line,index)=>{
+  const stocks=S.stocks.filter(s=>s.coffee_id===line.coffee_id&&s.package_id===line.package_id)
+   .map(stock=>({stock,available:orderStockAvailable(S,line,stock,true)}))
+   .filter(p=>p.available>0).sort((a,b)=>compareStockAge(a.stock,b.stock));
+  return {index,line_id:line.id,title:line.title,use:'dispatch',bags:true,unit_mg:line.weight_mg,target_mg:line.unfulfilled*line.weight_mg,stocks};
+ });
+ physicalPickDialog({title:'Record wholesale dispatch',intro:notice('Enter the bags you actually handed over. You can record a partial dispatch.'),
+  items:picks,submit:'Confirm dispatch',save:(picks,key)=>api('wholesale-dispatch',{order_id:order.id,version:order.wholesale.version,picks},key)
+ },greenHelpers());
 }
 function csvDialog(){modal('Preview roast CSV import',notice('Use the supplied template. This is not claimed to match an uninspected RoasTime export. Historic rows stay history-only; missing weights are rejected.')+area('Paste CSV','csv','','required')+`<button type="button" class="secondary" id="csv-check">Validate preview</button><div id="csv-results"></div>`,async x=>{if(!$('#csv-check').dataset.valid||$('#csv-check').dataset.hash!==x.csv)throw Error('Validate this exact CSV before importing.');await api('csv-commit',{csv:x.csv})},'Import validated rows');$('#csv-check').onclick=async()=>{try{const text=$('#modal textarea').value,r=await api('csv-preview',{csv:text});$('#csv-results').innerHTML=r.rows.map(row=>`<div class="list-row"><b>Row ${row.row}: ${esc(row.external_id)}</b>${badge(row.errors.length?row.errors.join('; '):row.duplicate?'Existing ID — no duplicate production':'Valid',row.errors.length?'red':'green')}</div>`).join('');$('#csv-check').dataset.valid=r.rows.every(r=>!r.errors.length)?'yes':'';$('#csv-check').dataset.hash=text}catch(e){$('#csv-results').textContent=e.message}}}
 function download(name,text,type){const a=document.createElement('a');a.href=URL.createObjectURL(new Blob([text],{type}));a.download=name;a.click();setTimeout(()=>URL.revokeObjectURL(a.href),1000)}

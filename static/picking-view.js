@@ -265,21 +265,21 @@ export function orderStockAvailable(S,line,s,own=true){
   .reduce((total,r)=>total+r.quantity_mg,0):0);
 }
 
-export function physicalPickDialog({title,intro,items,submit,save,exact=false},h){
+export function physicalPickDialog({title,intro,items,submit,save,exact=false,emptyMessage},h){
  const fields=[];
  const panels=items.map(item=>{
-  const unit=item.bags?item.unit_mg:1000;
-  const rows=item.stocks.map(({stock,available,initial=0})=>{
+  const rows=item.stocks.map(({stock,available,initial=0,bags=item.bags})=>{
+   const unit=bags?item.unit_mg:1000;
    const name='picked_'+fields.length;
    fields.push({name,item,stock,unit});
    const limit=Math.min(available,item.target_mg);
-   const max=item.bags?Math.floor(limit/unit):limit/unit;
+   const max=bags?Math.floor(limit/unit):limit/unit;
    const disabled=!max||!stock.readiness[item.use].eligible;
-   const qty=item.bags?'Bags':'Grams';
-   const input=`<span class="roast-pick-amount"><small>${qty} picked</small><input type="number" name="${name}" value="${initial}" min="0" max="${max}" step="${item.bags?'1':'0.001'}" inputmode="${item.bags?'numeric':'decimal'}" aria-label="${qty} picked from ${h.esc(stock.code)} at ${h.esc(stock.location)}"${disabled?' disabled':''}></span>`;
-   return roastCard(stock,{use:item.use,amount:available,showForm:true,extra:input},h);
+   const qty=bags?'Bags':'Grams';
+   const input=`<span class="roast-pick-amount"><small>${qty} picked</small><input type="number" name="${name}" value="${initial}" min="0" max="${max}" step="${bags?'1':'0.001'}" inputmode="${bags?'numeric':'decimal'}" aria-label="${qty} picked from ${h.esc(stock.code)} at ${h.esc(stock.location)}"${disabled?' disabled':''}></span>`;
+   return roastCard(stock,{use:item.use,amount:available,showForm:true,note:exact&&stock.reserved_mg?h.grams(stock.reserved_mg)+' reserved':'',extra:input},h);
   }).join('');
-  return roastPicker({title:h.esc(item.title),context:restUseLabels[item.use],rows,
+  return roastPicker({title:h.esc(item.title),context:restUseLabels[item.use],rows:rows||(emptyMessage&&'<p>'+h.esc(emptyMessage)+'</p>'),
    footer:`<div class="packing-progress" aria-live="polite" data-pick-total="${item.index}"></div>`},h);
  }).join('');
 
@@ -295,12 +295,20 @@ export function physicalPickDialog({title,intro,items,submit,save,exact=false},h
  const update=()=>{
   const picks=read(Object.fromEntries(new FormData(form)));
   const amounts=new Map();
-  for(const pick of picks)amounts.set(pick.line_id,(amounts.get(pick.line_id)||0)+Math.round(pick.grams*1000));
+  const byStock=new Map();
+  for(const pick of picks){
+   const mg=Math.round(pick.grams*1000);
+   byStock.set(pick.stock_id,(byStock.get(pick.stock_id)||0)+mg);
+   amounts.set(pick.line_id,(amounts.get(pick.line_id)||0)+mg);
+  }
   let valid=exact||picks.length>0;
   for(const item of items){
    const picked=amounts.get(item.line_id)||0;
    const progress=form.querySelector(`[data-pick-total="${item.index}"]`);
    progress.textContent=h.grams(picked)+' of '+h.grams(item.target_mg)+' picked';
+   if(exact&&item.stocks.some(row=>(byStock.get(row.stock.id)||0)>row.available)){
+    progress.textContent+=' · Selected across lines exceeds available stock';valid=false;
+   }
    if(picked>item.target_mg||(exact&&picked!==item.target_mg))valid=false;
   }
   confirm.disabled=!valid||!form.checkValidity();
