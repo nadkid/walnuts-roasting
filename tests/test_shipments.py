@@ -6,7 +6,7 @@ from server import shipments
 from server.app import state
 from server.db import one,rows
 from server.domain import stock_id
-from server.imports import fulfillment_pick, shipment_pick_options
+from server.imports import fulfillment_pick, order_import, shipment_pick_options
 
 
 class HistoricalShipments(unittest.TestCase):
@@ -111,7 +111,9 @@ class HistoricalShipments(unittest.TestCase):
         bulk = stock_id(self.db, batch, 'roastery')
         self.assertEqual(shipment_pick_options(self.db, 'old-shipment')['items'][0]['stocks'][0]['available'], 240000)
         self.c.reserve(bulk, 100)
-        self.assertEqual(shipment_pick_options(self.db, 'old-shipment')['items'][0]['stocks'][0]['available'], 140000)
+        suggestion = shipment_pick_options(self.db, 'old-shipment')['items'][0]['stocks'][0]
+        self.assertEqual(suggestion['available'], 140000)
+        self.assertEqual(suggestion['initial'], 100)
         before = self.inventory()
         with self.assertRaisesRegex(ValueError, 'Insufficient free stock'):
             self.pick([(bulk, 200)])
@@ -119,6 +121,58 @@ class HistoricalShipments(unittest.TestCase):
         self.db.execute("UPDATE batches SET held=1 WHERE id=?", (batch,))
         with self.assertRaisesRegex(ValueError, 'Quality hold'):
             self.pick([(bulk, 200)])
+
+    def test_suggestions_take_oldest_eligible_stock_and_split_across_batches(self):
+        held = self.c.batch(roasted='2026-10-28T03:00:00Z')
+        self.db.execute('UPDATE batches SET held=1 WHERE id=?', (held,))
+        old = self.c.batch(output=65.125, roasted='2026-10-29T03:00:00Z')
+        second = self.c.batch(roasted='2026-10-30T03:00:00Z')
+        second_bulk = stock_id(self.db, second, 'roastery')
+        self.c.move(second_bulk, 'pack', package_id='p', units=1)
+        later = self.c.batch(roasted='2026-11-02T03:00:00Z')
+        before = self.inventory()
+
+        item, = shipment_pick_options(self.db, 'old-shipment')['items']
+        suggestions = {row['stock']['id']: row['initial'] for row in item['stocks']}
+        self.assertEqual(suggestions, {
+            stock_id(self.db, held, 'roastery'): 0,
+            stock_id(self.db, old, 'roastery'): 65.125,
+            stock_id(self.db, second, 'roastery', 'p'): 1,
+            second_bulk: 34.875,
+            stock_id(self.db, later, 'roastery'): 0,
+        })
+        self.assertEqual(self.inventory(), before)
+        self.pick([(scope, count * 100 if scope == stock_id(self.db, second, 'roastery', 'p') else count)
+                   for scope, count in suggestions.items() if count])
+        self.assertEqual(len(rows(self.db, 'SELECT * FROM fulfillment_picks')), 3)
+
+    def test_suggestions_share_stock_across_lines_without_starving_another_bag_size(self):
+        order = self.c.order(0, 1)
+        self.db.execute("INSERT INTO packages VALUES ('large','150 g',150000)")
+        self.db.execute("INSERT INTO variants VALUES ('v2','sku2','c','large','coffee','Whole bean')")
+        order['lines'].extend([
+            {'id': 'same-size', 'variant': {'id': 'v'}, 'title': '100 g variant', 'quantity': 1, 'unfulfilledQuantity': 0},
+            {'id': 'larger', 'variant': {'id': 'v2'}, 'title': '150 g variant', 'quantity': 1, 'unfulfilledQuantity': 0},
+        ])
+        self.fulfillment['lines'] = [{'line_id': line['id'], 'quantity': 1} for line in order['lines']]
+        order['fulfillments'] = [self.fulfillment]
+        # Use a fresh event because Shopify fulfillment payloads are immutable on reimport.
+        self.fulfillment['id'] = 'mixed-sizes'
+        self.c.runop(order_import, order)
+        bulk = stock_id(self.db, self.c.batch(output=250, roasted='2026-10-29T03:00:00Z'), 'roastery')
+        batch = self.c.batch(output=100, roasted='2026-10-30T03:00:00Z')
+        self.c.move(stock_id(self.db, batch, 'roastery'), 'pack', package_id='p', units=1)
+        packed = stock_id(self.db, batch, 'roastery', 'p')
+
+        items = shipment_pick_options(self.db, 'mixed-sizes')['items']
+        picks = [(item['line_id'], row['stock']['id'], row['initial'] * item['unit_mg'] // 1000
+                  if row['bags'] else row['initial'])
+                 for item in items for row in item['stocks'] if row['initial']]
+        self.assertEqual(picks, [('l', bulk, 100), ('same-size', packed, 100), ('larger', bulk, 150)])
+        self.c.runop(fulfillment_pick, {'fulfillment_id': 'mixed-sizes', 'picks': [
+            {'line_id': line, 'stock_id': scope, 'grams': grams} for line, scope, grams in picks
+        ]}, 'Roaster', 'mixed-pick')
+        self.assertEqual(self.c.total(), 0)
 
     def test_reopen_restores_reminder_with_history_and_can_be_acknowledged_again(self):
         before=self.inventory();self.op();self.op('reopen',reason='Marked the wrong shipment')

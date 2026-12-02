@@ -66,6 +66,35 @@ dialog.blend-editor{width:980px}dialog.blend-editor .modal-body{grid-template-co
 .commitment-status>span{font-size:10px;line-height:1.6;opacity:.9;overflow-wrap:anywhere}
 .order-card .commitment-header .commitment-status{align-items:flex-start;text-align:left;margin:7px 0 10px;max-width:none}
 .order-card .commitment-header .commitment-status>span{font-size:11px}
+
+.order-stock-picks{
+ margin:16px 24px;
+ padding:0 16px;
+ border:1px solid #e8dec4;
+ border-radius:8px;
+ background:#fbf8ee;
+}
+.order-stock-picks h3{margin:0;color:var(--ink);font-size:13px;font-weight:600}
+.order-stock-picks>h3{padding-top:14px}
+.order-stock-picks ul{list-style:none;margin:0;padding:0}
+.order-pick-row{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;padding:12px 0}
+.order-pick-row+.order-pick-row{border-top:1px solid #e8dec4}
+.order-pick-row>div{display:grid;gap:4px}
+.order-pick-row span{font-size:11px;color:#64583e;line-height:1.45}
+.order-pick-row .secondary{
+ flex:none;
+ min-height:36px;
+ padding:7px 13px;
+ border-radius:6px;
+ border-color:#d8dccc;
+ font-weight:600;
+}
+@media(max-width:600px){
+ .order-stock-picks{margin:14px 16px;padding-inline:12px}
+ .order-pick-row{flex-wrap:wrap}
+ .order-pick-row .secondary{min-height:40px}
+}
+
 .commitment-card{margin:16px;border:1px solid #e3e8da;border-radius:6px;overflow:hidden}
 .commitment-card .list-row{border-bottom:0}
 .plan-commitment .plan-row{border-bottom:0}

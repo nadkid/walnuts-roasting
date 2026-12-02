@@ -1,5 +1,6 @@
 """Source records never rewrite posted inventory. Imports run inside transactions."""
 import json, csv, io
+from collections import defaultdict
 from datetime import datetime, time, timedelta, timezone
 from .db import uid, one, rows, settings
 from .order_rules import order_lines
@@ -139,12 +140,61 @@ def shipment_readiness(source, shipped_at):
     return eligibility(source, 'dispatch', shipped_at)
 
 
+def suggest_shipment_picks(groups):
+    """Prefill by roast date from one coffee's shared stock.
+
+    Matching bags serve one size only. Protect bulk needed by other sizes so
+    an older bulk batch doesn't prevent those lines from being filled.
+    """
+    available = {}
+    bulk_needed = []
+    for items in groups:
+        packed = 0
+        for row in items[0]['stocks']:
+            source = row['stock']
+            if source['readiness']['dispatch']['eligible']:
+                available[source['id']] = row['available']
+                if row['bags']:
+                    packed += row['available']
+        bulk_needed.append(max(0, sum(item['target_mg'] for item in items) - packed))
+
+    bulk_left = sum(available.get(row['stock']['id'], 0)
+                    for row in groups[0][0]['stocks'] if not row['bags'])
+    bulk_needed_later = sum(bulk_needed)
+    for items, required_bulk in zip(groups, bulk_needed):
+        bulk_needed_later -= required_bulk
+        bulk_budget = min(bulk_left, max(required_bulk, bulk_left - bulk_needed_later))
+        for item in items:
+            left = item['target_mg']
+            unit = item['unit_mg']
+            # A line can combine bulk from several batches with whole packed bags.
+            # Budget bulk in whole-bag weights so those two sources fit together.
+            line_bulk = bulk_budget // unit * unit
+            for row in item['stocks']:
+                stock_id = row['stock']['id']
+                amount = min(left, available.get(stock_id, 0))
+                if row['bags']:
+                    amount = amount // unit * unit
+                    row['initial'] = amount // unit
+                else:
+                    amount = min(amount, line_bulk)
+                    row['initial'] = amount / 1000
+                    line_bulk -= amount
+                    bulk_budget -= amount
+                    bulk_left -= amount
+                if amount:
+                    available[stock_id] -= amount
+                    left -= amount
+
+
 def shipment_pick_options(db, fulfillment_id):
     event, required = shipment_requirements(db, fulfillment_id)
     items = []
+    groups = defaultdict(lambda: defaultdict(list))
     for line in required.values():
         candidates = rows(db, """SELECT s.id FROM stocks s JOIN batches b ON b.id=s.batch_id
-            WHERE b.coffee_id=? AND s.quantity_mg>0 ORDER BY b.roasted_at,b.code,s.location_id""", (line['coffee_id'],))
+            WHERE b.coffee_id=? AND s.quantity_mg>0
+            ORDER BY b.roasted_at,b.code,s.package_id='bulk',s.location_id,s.id""", (line['coffee_id'],))
         sources = []
         for candidate in candidates:
             source = stock(db, candidate['id'])
@@ -154,8 +204,13 @@ def shipment_pick_options(db, fulfillment_id):
             source['readiness'] = {'dispatch': {'eligible': eligible, 'ready_at': ready_at, 'label': label}}
             sources.append({'stock': source, 'available': source['quantity_mg'] - source['reserved_mg'],
                             'bags': source['package_id'] != 'bulk'})
-        items.append({'index': len(items), 'line_id': line['id'], 'title': line['title'], 'use': 'dispatch',
-                      'unit_mg': line['weight_mg'], 'target_mg': line['target_mg'], 'stocks': sources})
+        item = {'index': len(items), 'line_id': line['id'], 'title': line['title'], 'use': 'dispatch',
+                'unit_mg': line['weight_mg'], 'target_mg': line['target_mg'], 'stocks': sources}
+        items.append(item)
+        groups[line['coffee_id']][line['package_id']].append(item)
+
+    for coffee_groups in groups.values():
+        suggest_shipment_picks(list(coffee_groups.values()))
     return {'items': items}
 
 

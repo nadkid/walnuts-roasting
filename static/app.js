@@ -5,7 +5,7 @@ import {profitPage,profitAction,bindProfit,setProfit,shippingSummary} from './pr
 import {cafePage,cafeRequestForm,cafeCancelForm,cafeDeliveryForm,cafeAllocationLines} from './cafe-view.js';
 import {allocationForm,packingForm,physicalPickDialog,orderStockAvailable,roastPicker,roastCard} from './picking-view.js';
 import {en as t} from './i18n.js';
-import {orderShipmentPicks,shipmentHistory,shipmentReconciliationForm} from './shipment-view.js';
+import {orderShipmentPicks,shipmentHistory,reopenShipmentForm} from './shipment-view.js';
 import {selectOrders,orderStatus,isOrderStock} from './order-view.js';
 import {orderHealth,statusSummary,statusLegend} from './status-view.js';
 import {routeForHash,settingsTabs} from './navigation.js';
@@ -155,13 +155,12 @@ case 'pack-reservation':{const line=S.orders.flatMap(o=>o.lines).find(l=>l.id===
 case 'fulfillment':{
  const {items}=await api('fulfillment-pick-options',{fulfillment_id:d.id});
  physicalPickDialog({title:'Record the actual shipment pick',
-  intro:notice('Enter whole bags from packed stock, or grams from the bulk batches used to pack this shipment. You can split a line across batches. Dispatch readiness is shown for the shipment date.'),
+  intro:notice('The oldest eligible batches are preselected. Check them against what shipped and adjust if needed. Enter bags for packed stock and grams for bulk.'),
   items,exact:true,emptyMessage:'No matching bags or roastery / packing-area bulk remain on hand for this coffee.',
   submit:'Confirm physical pick',save:(picks,key)=>api('fulfillment-pick',{fulfillment_id:d.id,picks},key)
  },greenHelpers());break;
 }
-case 'shipment-historical':{const f=S.fulfillments.find(f=>f.id===d.id);if(f)shipmentReconciliationForm(f,S,greenHelpers());break;}
-case 'shipment-reopen':{const f=S.orders.flatMap(o=>o.shipment_reconciliations||[]).find(f=>f.fulfillment_id===d.id);if(f)shipmentReconciliationForm(f,S,greenHelpers(),true);break;}
+case 'shipment-reopen':{const f=S.orders.flatMap(o=>o.shipment_reconciliations||[]).find(f=>f.fulfillment_id===d.id);if(f)reopenShipmentForm(f,S,greenHelpers());break;}
 case 'link-plan':{const b=S.batches.find(b=>b.id===d.id);modal('Link actual batch to its roast plan',notice('This batch already created physical stock. Linking replaces the plan’s expected supply with this existing measured output; no additional stock is created.')+select('Matching open plan','plan_id',options(S.plans.filter(p=>p.coffee_id===b.coffee_id&&p.status==='planned').map(p=>[p.id,date(p.roast_at,true)+' · '+grams(p.green_mg)+' green'])))+area('Match confirmation / reason','reason','','required'),(x,key)=>api('link-plan',{batch_id:b.id,...x},key),'Link completion');break;}
 case 'new-plan':planForm();break;
 case 'edit-plan':planForm(S.plans.find(p=>p.id===d.id));break;
