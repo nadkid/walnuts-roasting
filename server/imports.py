@@ -109,16 +109,20 @@ def shipment_requirements(db, fulfillment_id):
         raise ValueError('Shopify fulfillment quantities overlap. Resolve the duplicate before recording a stock pick.')
     if event['recorded']:
         raise ValueError('Fulfillment already reconciled.')
+    return event, shipment_line_requirements(db, event, shipments.event_quantities(event))
+
+
+def shipment_line_requirements(db, event, quantities):
     lines = {line['id']: line for line in order_lines(db, event['order_id'])}
     required = {}
-    for line_id, quantity in shipments.event_quantities(event).items():
+    for line_id, quantity in quantities.items():
         line = lines.get(line_id)
         if line and line['kind'] == 'noncoffee':
             continue
         if not line or line['kind'] != 'coffee' or not line['weight_mg']:
             raise ValueError('Map every coffee variant before confirming the pick.')
         required[line_id] = {**line, 'target_mg': quantity * line['weight_mg']}
-    return event, required
+    return required
 
 
 def shipment_source_matches(line, source):
@@ -184,17 +188,30 @@ def suggest_shipment_picks(groups):
 
 def shipment_pick_options(db, fulfillment_id):
     event, required = shipment_requirements(db, fulfillment_id)
+    return {'items': shipment_pick_items(db, event, required)}
+
+
+def shipment_pick_items(db, event, required, previous=()):
+    credits = defaultdict(lambda: [0, 0])
+    for pick in previous:
+        credit = credits[pick['stock_id']]
+        credit[0] += pick['quantity_mg']
+        credit[1] += pick['overfill_mg']
     items = []
     groups = defaultdict(lambda: defaultdict(list))
     for line in required.values():
         candidates = rows(db, """SELECT s.id FROM stocks s JOIN batches b ON b.id=s.batch_id
-            WHERE b.coffee_id=? AND s.quantity_mg>0
-            ORDER BY b.roasted_at,b.code,s.package_id='bulk',s.location_id,s.id""", (line['coffee_id'],))
+            WHERE b.coffee_id=? AND (s.quantity_mg>0 OR s.id IN (SELECT value FROM json_each(?)))
+            ORDER BY b.roasted_at,b.code,s.package_id='bulk',s.location_id,s.id""", (line['coffee_id'], json.dumps(list(credits))))
         sources = []
         for candidate in candidates:
             source = stock(db, candidate['id'])
             if not shipment_source_matches(line, source):
                 continue
+            if candidate['id'] in credits:
+                quantity, overfill = credits[candidate['id']]
+                source['quantity_mg'] += quantity
+                source['overfill_mg'] += overfill
             eligible, ready_at, label = shipment_readiness(source, event['at'])
             source['readiness'] = {'dispatch': {'eligible': eligible, 'ready_at': ready_at, 'label': label}}
             sources.append({'stock': source, 'available': source['quantity_mg'] - source['reserved_mg'],
@@ -204,27 +221,73 @@ def shipment_pick_options(db, fulfillment_id):
         items.append(item)
         groups[line['coffee_id']][line['package_id']].append(item)
 
-    for coffee_groups in groups.values():
-        suggest_shipment_picks(list(coffee_groups.values()))
-    return {'items': items}
+    if not previous:
+        for coffee_groups in groups.values():
+            suggest_shipment_picks(list(coffee_groups.values()))
+    return items
 
 
-def fulfillment_pick(db,d,actor,request_id):
-    m,repeat=begin_move(db,'shipment',actor,d,request_id)
-    if repeat:return {'duplicate':True,'movement_id':m}
-    f,required=shipment_requirements(db,d['fulfillment_id'])
+def shipment_correction_context(db, fulfillment_id, line_id):
+    event = one(db, """SELECT f.* FROM active_fulfillment_events f JOIN orders o ON o.id=f.order_id
+        WHERE f.id=? AND f.recorded=1 AND o.source='shopify'""", (fulfillment_id,))
+    quantity = shipments.event_quantities(event).get(line_id)
+    if not quantity:
+        raise ValueError('The order line does not belong to this shipment.')
+    required = shipment_line_requirements(db, event, {line_id: quantity})
+    if line_id not in required:
+        raise ValueError('Map this line to the coffee that shipped before correcting its pick.')
+    previous = rows(db, """SELECT p.*,s.package_id,s.location_id,b.coffee_id,b.code,c.name coffee
+        FROM current_fulfillment_picks p JOIN stocks s ON s.id=p.stock_id
+        JOIN batches b ON b.id=s.batch_id LEFT JOIN coffees c ON c.id=b.coffee_id
+        WHERE p.fulfillment_id=? AND p.line_id=? ORDER BY p.id""", (fulfillment_id, line_id))
+    if all(shipment_source_matches(required[line_id], pick) for pick in previous):
+        raise ValueError('There is no mismatched pick for this shipment line. Refresh Orders.')
+    return event, required, previous
+
+
+def shipment_correction_options(db, data):
+    event, required, previous = shipment_correction_context(db, data['fulfillment_id'], data['line_id'])
+    return {'at': event['at'], 'previous': previous, 'items': shipment_pick_items(db, event, required, previous)}
+
+
+def correct_fulfillment_pick(db, data, actor, request_id):
+    reason = str(data.get('reason') or '').strip()
+    if not reason or len(reason) > 2000:
+        raise ValueError('Enter a correction reason of 1–2,000 characters.')
+    movement, repeat = begin_move(db, 'shipment_correction', actor, {**data, 'reason': reason}, request_id)
+    if repeat:
+        return {'duplicate': True, 'movement_id': movement}
+    event, required, previous = shipment_correction_context(db, data['fulfillment_id'], data['line_id'])
+    if data.get('previous_pick_ids') != [pick['id'] for pick in previous]:
+        raise ValueError('These picks changed since you opened the correction. Refresh Orders and try again.')
+    for pick in previous:
+        delta(db, movement, pick['stock_id'], pick['quantity_mg'], pick['overfill_mg'])
+        db.execute('INSERT INTO fulfillment_pick_corrections VALUES (?,?)', (pick['id'], movement))
+    record_shipment_picks(db, event, required, data['picks'], movement)
+    audit(db, actor, 'shipment_pick_correction', {**data, 'reason': reason, 'movement_id': movement})
+    return {'movement_id': movement}
+
+
+def record_shipment_picks(db, f, required, picks, movement):
     allocated={}
-    for pick in d['picks']:
+    for pick in picks:
         line=pick['line_id'];q=positive(pick['grams']);s=stock(db,pick['stock_id']);req=required.get(line)
         if not req or not shipment_source_matches(req,s):
             raise ValueError('Choose the matching bag size or bulk of this coffee at the roastery or packing area.')
         eligible,_,why=shipment_readiness(s,f['at'])
         if not eligible: raise ValueError('Cannot use this batch for this shipment: '+why+'.')
         # Remaining-order reservations cannot be consumed for an already fulfilled quantity.
-        extra=-delta(db,m,s['id'],-q)
-        db.execute('INSERT INTO fulfillment_picks(fulfillment_id,line_id,stock_id,movement_id,quantity_mg,overfill_mg) VALUES (?,?,?,?,?,?)',(f['id'],line,s['id'],m,q,extra))
+        extra=-delta(db,movement,s['id'],-q)
+        db.execute('INSERT INTO fulfillment_picks(fulfillment_id,line_id,stock_id,movement_id,quantity_mg,overfill_mg) VALUES (?,?,?,?,?,?)',(f['id'],line,s['id'],movement,q,extra))
         allocated[line]=allocated.get(line,0)+q
     if {k:v['target_mg'] for k,v in required.items()}!=allocated: raise ValueError('Picks must exactly cover all coffee quantities in this fulfillment.')
+
+
+def fulfillment_pick(db,d,actor,request_id):
+    m,repeat=begin_move(db,'shipment',actor,d,request_id)
+    if repeat:return {'duplicate':True,'movement_id':m}
+    f,required=shipment_requirements(db,d['fulfillment_id'])
+    record_shipment_picks(db, f, required, d['picks'], m)
     db.execute('UPDATE fulfillment_events SET recorded=1 WHERE id=?',(f['id'],));db.execute("UPDATE issues SET resolved=1 WHERE source='shopify' AND external_id=? AND kind='external_fulfillment'",(f['id'],));audit(db,actor,'fulfillment_pick',d)
     return {'movement_id':m}
 

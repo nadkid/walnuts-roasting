@@ -134,3 +134,17 @@ def replace_duplicate(db, data, actor, request_id):
         WHERE source='shopify' AND external_id=? AND kind='external_fulfillment'""", (duplicate_id,))
     audit(db, actor, 'fulfillment_duplicate', {'order_id': event['order_id'], 'fulfillment_id': duplicate_id, 'kept_id': kept_id})
     return {'kept_id': kept_id}
+
+
+
+def mismapped_picks(db):
+    return rows(db, """SELECT DISTINCT f.order_id,f.id fulfillment_id,f.at,l.id line_id,l.title
+        FROM current_fulfillment_picks p JOIN active_fulfillment_events f ON f.id=p.fulfillment_id
+        JOIN orders o ON o.id=f.order_id JOIN lines l ON l.id=p.line_id
+        JOIN variants v ON v.id=l.variant_id JOIN stocks s ON s.id=p.stock_id
+        JOIN batches b ON b.id=s.batch_id
+        WHERE o.source='shopify' AND f.recorded=1 AND v.kind='coffee'
+        AND (b.coffee_id IS NOT v.coffee_id
+          OR (s.package_id!='bulk' AND s.package_id IS NOT v.package_id)
+          OR (s.package_id='bulk' AND s.location_id NOT IN ('roastery','packing')))
+        ORDER BY f.at,l.title,l.id""")

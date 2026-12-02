@@ -52,6 +52,8 @@ When Shopify reports an external fulfillment, the app creates a task. Record the
 
 When the customer changes from pickup to shipping, work from the existing Shopify order. On sync, the dashboard retires a cancelled fulfillment. If Shopify still reports two successful fulfillments that overlap beyond the ordered quantity, the stock picker pauses for review. In **Orders → Shipment stock pick**, an admin can select **Mark duplicate** beside the obsolete record, then choose the fulfillment to keep. Confirm the stock pick on the remaining record. If a stock pick was already posted, keep that record so the coffee is deducted once. If the recorded quantities differ, reconcile them in Shopify and sync again.
 
+If a Shopify variant was mapped to the wrong coffee, fix its link in **Settings → Products & POS**. An administrator can then open the affected order and choose **Correct pick** under **Shipment picks to correct**. Enter the actual batches for the item that shipped and a correction reason. The dashboard credits the original picks and deducts the replacement picks together. The order stays fulfilled and Profit uses the corrected batch picks.
+
 Historical acknowledgements appear under **Pre-dashboard stock** on the order. An administrator can use **Reopen stock pick** to return one to the shipment queue.
 
 ## Café requests and deliveries

@@ -2,11 +2,12 @@
 import json,sqlite3,unittest
 from types import SimpleNamespace
 import test_core
-from server import shipments
+from server import profit, shipments
 from server.app import state
 from server.db import one,rows
 from server.domain import stock_id
-from server.imports import fulfillment_pick, order_import, shipment_pick_options
+from server.imports import (correct_fulfillment_pick, fulfillment_pick, order_import,
+                            shipment_correction_options, shipment_pick_options)
 
 
 class HistoricalShipments(unittest.TestCase):
@@ -174,6 +175,59 @@ class HistoricalShipments(unittest.TestCase):
             {'line_id': line, 'stock_id': scope, 'grams': grams} for line, scope, grams in picks
         ]}, 'Roaster', 'mixed-pick')
         self.assertEqual(self.c.total(), 0)
+
+    def test_posted_pick_correction_changes_one_line_and_preserves_audit(self):
+        self.db.execute("INSERT INTO variants VALUES ('kept','kept','c','p','coffee','Whole bean')")
+        self.db.execute("INSERT INTO coffees VALUES ('actual','Correct coffee','Filter',5,0,2,90,8500,1)")
+        order = self.c.order(0, 2)
+        second_line = {'id': 'unchanged', 'variant': {'id': 'kept'}, 'title': 'Other coffee',
+                       'quantity': 1, 'unfulfilledQuantity': 0}
+        event = {**self.fulfillment, 'id': 'shipment-to-correct',
+                 'lines': [*self.fulfillment['lines'], {'line_id': 'unchanged', 'quantity': 1}]}
+        order.update(displayFulfillmentStatus='FULFILLED', lines=[*order['lines'], second_line],
+                     fulfillments=[{**self.fulfillment, 'status': 'CANCELLED'}, event])
+        self.c.runop(order_import, order)
+
+        original_batch = self.c.batch(roasted='2026-10-30T03:00:00Z')
+        wrong_bulk = stock_id(self.db, original_batch, 'roastery')
+        self.c.move(wrong_bulk, 'pack', package_id='p', units=1, overfill_g=2, reason='Measured overfill')
+        wrong_bag = stock_id(self.db, original_batch, 'roastery', 'p')
+        self.c.runop(fulfillment_pick, {'fulfillment_id': event['id'], 'picks': [
+            {'line_id': 'l', 'stock_id': wrong_bag, 'grams': 100},
+            {'line_id': 'l', 'stock_id': wrong_bulk, 'grams': 100},
+            {'line_id': 'unchanged', 'stock_id': wrong_bulk, 'grams': 100},
+        ]}, 'Roaster', 'original-pick')
+        before_remap = rows(self.db, 'SELECT * FROM fulfillment_picks ORDER BY id')
+        self.db.execute("UPDATE variants SET coffee_id='actual' WHERE id='v'")
+        self.assertEqual([p['line_id'] for p in self.snapshot()['orders'][0]['shipment_pick_corrections']], ['l'])
+
+        actual_batch = self.c.batch(coffee_id='actual', roasted='2026-11-02T03:00:00Z')
+        actual_stock = stock_id(self.db, actual_batch, 'roastery')
+        options = shipment_correction_options(self.db, {'fulfillment_id': event['id'], 'line_id': 'l'})
+        self.assertNotIn('initial', options['items'][0]['stocks'][0])
+        data = {'fulfillment_id': event['id'], 'line_id': 'l', 'reason': 'Correct coffee mapping',
+                'previous_pick_ids': [p['id'] for p in options['previous']],
+                'picks': [{'line_id': 'l', 'stock_id': actual_stock, 'grams': 200}]}
+        before = self.inventory()
+        bad = {**data, 'picks': [{**data['picks'][0], 'grams': 150}]}
+        with self.assertRaisesRegex(ValueError, 'exactly cover'):
+            self.c.runop(correct_fulfillment_pick, bad, 'Manager', 'bad-correction')
+        self.assertEqual(self.inventory(), before)
+        self.assertEqual(rows(self.db, 'SELECT * FROM fulfillment_pick_corrections'), [])
+
+        result = self.c.runop(correct_fulfillment_pick, data, 'Manager', 'corrected-pick')
+        repeated = self.c.runop(correct_fulfillment_pick, data, 'Manager', 'corrected-pick')
+        self.assertEqual(repeated, {**result, 'duplicate': True})
+        self.assertEqual(rows(self.db, 'SELECT * FROM fulfillment_picks ORDER BY id')[:3], before_remap)
+        self.assertEqual(rows(self.db, "SELECT id FROM current_fulfillment_picks WHERE line_id='unchanged'"),
+                         [{'id': before_remap[-1]['id']}])
+        self.assertEqual({r['id']: (r['quantity_mg'], r['overfill_mg']) for r in rows(self.db, 'SELECT * FROM stocks')},
+                         {wrong_bag: (100000, 2000), wrong_bulk: (648000, 0), actual_stock: (650000, 0)})
+        report = {r['id']: r['batches'] for r in profit.snapshot(self.db)['rows']}
+        self.assertEqual(report['shopify:l'], [one(self.db, 'SELECT code FROM batches WHERE id=?', (actual_batch,))['code']])
+        after = self.snapshot()
+        self.assertEqual(after['orders'][0]['shipment_pick_corrections'], [])
+        self.assertEqual(after['fulfillments'], [])
 
     def test_cancelled_pickup_disappears_and_cannot_be_picked(self):
         shipping = {**self.fulfillment, 'id': 'shipping', 'createdAt': '2026-11-04T03:00:00Z'}

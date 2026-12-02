@@ -347,7 +347,7 @@ def snapshot(db):
             if data.get('warnings'):net=None
             if net is None:issues.append('Sale price or refund needs review')
             if line['kind']!='coffee':issues.append('Product mapping needs review')
-            picks=rows(db,'SELECT p.*,s.batch_id,b.code FROM fulfillment_picks p JOIN stocks s ON s.id=p.stock_id JOIN batches b ON b.id=s.batch_id WHERE p.line_id=? AND NOT EXISTS(SELECT 1 FROM movements m WHERE m.reversal_of=p.movement_id)',(line['id'],))
+            picks=rows(db,'SELECT p.*,s.batch_id,b.code FROM current_fulfillment_picks p JOIN stocks s ON s.id=p.stock_id JOIN batches b ON b.id=s.batch_id WHERE p.line_id=?',(line['id'],))
             expected=0
             for f in rows(db,'SELECT payload FROM active_fulfillment_events WHERE order_id=?',(order['id'],)):
                 expected+=sum(int(x['quantity'])*(line['weight_mg'] or 0) for x in json.loads(f['payload'])['lines'] if x['line_id']==line['id'])

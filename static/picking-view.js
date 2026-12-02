@@ -265,7 +265,7 @@ export function orderStockAvailable(S,line,s,own=true){
   .reduce((total,r)=>total+r.quantity_mg,0):0);
 }
 
-export function physicalPickDialog({title,intro,items,submit,save,exact=false,emptyMessage},h){
+export function physicalPickDialog({title,intro,items,submit,save,exact=false,emptyMessage,after=''},h){
  const fields=[];
  const panels=items.map(item=>{
   const rows=item.stocks.map(({stock,available,initial=0,bags=item.bags})=>{
@@ -287,8 +287,8 @@ export function physicalPickDialog({title,intro,items,submit,save,exact=false,em
   const count=Number(x[name]||0);
   return count?[{line_id:item.line_id,stock_id:stock.id,grams:Math.round(count*unit)/1000}]:[];
  });
- h.modal(title,intro+panels,async(x,key)=>{
-  await save(read(x),key);
+ h.modal(title,intro+panels+after,async(x,key)=>{
+  await save(read(x),key,x);
  },submit,'packing-dialog');
  const form=document.querySelector('#modal form');
  const confirm=form.querySelector('[type=submit]');

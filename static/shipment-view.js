@@ -1,3 +1,5 @@
+import {physicalPickDialog} from './picking-view.js';
+
 export function orderShipmentPicks(order,S,h){
  const shipments=(S.fulfillments||[]).filter(f=>f.order_id===order.id).sort((a,b)=>Date.parse(a.at)-Date.parse(b.at));
  if(!shipments.length)return '';
@@ -49,4 +51,34 @@ export function replaceShipmentForm(event,h){
    return api('fulfillment-replace',{fulfillment_id:event.id,kept_id:x.kept_id},key);
   },
   'Mark duplicate');
+}
+
+
+export function shipmentCorrections(order,h){
+ const corrections=order.shipment_pick_corrections||[];
+ if(!corrections.length)return '';
+ const {esc,date,btn}=h;
+ return `<section class="order-stock-picks" aria-label="Shipment picks to correct">
+  <h3>Shipment picks to correct</h3>
+  <ul role="list">${corrections.map(line=>`<li class="order-pick-row">
+   <div><strong>${esc(line.title)}</strong><span>Shipped ${date(line.at,true)} JST</span></div>
+   ${btn('Correct pick','shipment-correct',{id:line.fulfillment_id,line:line.line_id},'secondary')}
+  </li>`).join('')}</ul>
+ </section>`;
+}
+
+export async function shipmentCorrectionForm(fulfillmentId,lineId,h){
+ const identity={fulfillment_id:fulfillmentId,line_id:lineId};
+ const {at,previous,items}=await h.api('fulfillment-correction-options',identity);
+ const originals=previous.map(p=>`${h.esc(p.coffee)} · ${h.esc(p.code)} · ${h.grams(p.quantity_mg+p.overfill_mg)}`).join('<br>');
+ physicalPickDialog({
+  title:'Correct posted shipment pick',
+  intro:h.notice(`Shipped ${h.date(at,true)} JST<br><b>Stock to restore</b><br>${originals}<br>Enter the batches that actually shipped.`),
+  items,exact:true,emptyMessage:'No matching bags or roastery / packing-area bulk remain on hand for this coffee.',
+  after:h.area('Correction reason','reason','','required maxlength="2000"'),
+  submit:'Confirm pick correction',
+  save:(picks,key,x)=>h.api('fulfillment-correction',{
+   ...identity,picks,reason:x.reason,previous_pick_ids:previous.map(p=>p.id)
+  },key)
+ },h);
 }
